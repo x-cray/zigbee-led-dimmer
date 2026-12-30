@@ -22,6 +22,17 @@ void board_init(void);
  */
 bool board_boot_button_held(uint32_t window_ms, uint32_t hold_ms);
 
+/*
+ * Call once at boot, before light sleep is enabled. Light sleep cuts the USB serial port
+ * off, and the port then stays dead until the chip is reset. So if a USB host (a computer,
+ * not a charger) is there in the first seconds after boot, light sleep stays off until
+ * the next reset. Without a host, light sleep is allowed after those seconds.
+ */
+void board_usb_guard_start(void);
+
+/* Drive the BEC switch and the PWM gate low and hold them there until the next boot. */
+void board_hold_load_off(void);
+
 /* Park the pins before deep sleep: MOSFET drives low and held, RF switch released. */
 void board_prepare_deep_sleep(void);
 

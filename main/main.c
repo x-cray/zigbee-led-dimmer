@@ -56,6 +56,13 @@
 
 #define STEER_RETRY_MIN_MS 1000
 #define STEER_RETRY_MAX_MS (5 * 60 * 1000)
+#define JOIN_RETRY_MS      5000 /* after a join attempt that was given up part-way */
+
+/* After a failed search, list what is in range. Only when the next try is at least this
+ * far away, so that the scan (about 2.3 s) is over before the search starts again. */
+#define SCAN_LOG_MIN_GAP_MS 8000
+#define SCAN_LOG_DELAY_MS   500
+#define SCAN_LOG_DURATION   3 /* 138 ms a channel, the same as the search itself */
 
 static const char *TAG = "zb_dimmer";
 
@@ -289,6 +296,70 @@ static void schedule_commissioning(ezb_bdb_comm_mode_mask_t mode, uint32_t delay
     }
 }
 
+#if CONFIG_ZB_SCAN_LOG
+static esp_timer_handle_t s_scan_timer;
+static uint16_t           s_scan_heard;
+static uint16_t           s_scan_open;
+
+/* Runs in the Zigbee task: once for every beacon heard, then once with NULL at the end. */
+static void scan_log_cb(ezb_nwk_active_scan_result_t *result, void *user_ctx)
+{
+    if (result) {
+        s_scan_heard++;
+        s_scan_open += result->permit_join ? 1 : 0;
+        ESP_LOGI(TAG, "  PAN 0x%04x, channel %u, from 0x%04x: RSSI %d dBm, link quality %u, joining %s%s",
+                 (unsigned)result->panid, (unsigned)result->channel_number, (unsigned)result->shortaddr,
+                 (int)result->rssi, (unsigned)result->lqa, result->permit_join ? "open" : "closed",
+                 result->enddev_capacity ? "" : ", no room for end devices");
+        return;
+    }
+    if (s_scan_heard == 0) {
+        ESP_LOGW(TAG, "Scan done: no Zigbee device heard on any channel");
+    } else {
+        ESP_LOGI(TAG, "Scan done: %u heard, %u with joining open (link quality needed to join: %u)",
+                 (unsigned)s_scan_heard, (unsigned)s_scan_open, (unsigned)ezb_nwk_get_min_join_lqi());
+    }
+}
+
+static void scan_timer_cb(void *arg)
+{
+    static const ezb_nwk_scan_req_t req = {
+        .scan_type      = EZB_NWK_SCAN_TYPE_ACTIVE,
+        .scan_duration  = SCAN_LOG_DURATION,
+        .scan_channels  = CONFIG_ZB_CHANNEL_MASK,
+        .active_scan_cb = scan_log_cb,
+    };
+    esp_zigbee_lock_acquire(portMAX_DELAY);
+    if (!s_joined) {
+        s_scan_heard = 0;
+        s_scan_open  = 0;
+        const ezb_err_t err = ezb_nwk_scan(&req);
+        if (err == EZB_ERR_NONE) {
+            ESP_LOGI(TAG, "Scanning for Zigbee devices in range");
+        } else {
+            ESP_LOGW(TAG, "Scan not started (0x%x)", (unsigned)err);
+        }
+    }
+    esp_zigbee_lock_release();
+}
+
+/* Purely a log aid: it never starts or delays a join. */
+static void scan_log_start(void)
+{
+    if (!s_scan_timer) {
+        const esp_timer_create_args_t args = {
+            .callback = scan_timer_cb,
+            .name     = "zb_scan",
+        };
+        if (esp_timer_create(&args, &s_scan_timer) != ESP_OK) {
+            return;
+        }
+    }
+    esp_timer_stop(s_scan_timer); /* fails when it is not running, which is fine */
+    esp_timer_start_once(s_scan_timer, (uint64_t)SCAN_LOG_DELAY_MS * 1000);
+}
+#endif
+
 /* Runs in the Zigbee task once the device is on a network. */
 static void on_joined(void)
 {
@@ -326,6 +397,8 @@ static bool zigbee_signal_handler(const ezb_app_signal_t *app_signal)
     case EZB_BDB_SIGNAL_DEVICE_REBOOT: {
         const ezb_bdb_comm_status_t status = *(const ezb_bdb_comm_status_t *)ezb_app_signal_get_params(app_signal);
         if (status == EZB_BDB_STATUS_SUCCESS) {
+            /* Again here, in case starting the stack put the library's default (75) back. */
+            ezb_nwk_set_min_join_lqi(CONFIG_ZB_MIN_JOIN_LQI);
             if (ezb_bdb_is_factory_new()) {
                 ESP_LOGI(TAG, "Factory new: searching for a network to join (permit join in Z2M/ZHA)");
                 ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
@@ -344,18 +417,27 @@ static bool zigbee_signal_handler(const ezb_app_signal_t *app_signal)
             ESP_LOGI(TAG, "Joined network");
             on_joined();
         } else {
-            ESP_LOGW(TAG, "No network to join (0x%02x), next try in %lu s", status,
-                     (unsigned long)(s_steer_retry_ms / 1000));
-            schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, s_steer_retry_ms);
-            s_steer_retry_ms = s_steer_retry_ms * 2 > STEER_RETRY_MAX_MS ? STEER_RETRY_MAX_MS : s_steer_retry_ms * 2;
+            const uint32_t delay_ms = s_steer_retry_ms;
+            ESP_LOGW(TAG, "No network to join (0x%02x), next try in %lu s", status, (unsigned long)(delay_ms / 1000));
+            schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, delay_ms);
+            s_steer_retry_ms = delay_ms * 2 > STEER_RETRY_MAX_MS ? STEER_RETRY_MAX_MS : delay_ms * 2;
+#if CONFIG_ZB_SCAN_LOG
+            if (delay_ms >= SCAN_LOG_MIN_GAP_MS) {
+                scan_log_start();
+            }
+#endif
         }
     } break;
 
-    case EZB_ZDO_SIGNAL_LEAVE:
-        ESP_LOGW(TAG, "Left the network; will look for one to join");
+    case EZB_ZDO_SIGNAL_LEAVE: {
+        /* Also raised when a join attempt is given up part-way, before the device was let in.
+         * That retry waits long enough for a scan log that has just started to finish. */
+        const bool was_joined = s_joined;
+        ESP_LOGW(TAG, "%s", was_joined ? "Left the network; will look for one to join"
+                                       : "Join attempt did not complete; will try again");
         s_joined = false;
-        schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, 2000);
-        break;
+        schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, was_joined ? 2000 : JOIN_RETRY_MS);
+    } break;
 
     default:
         ESP_LOGI(TAG, "Zigbee signal: %s (0x%02x)", ezb_app_signal_to_string(type), type);
@@ -390,6 +472,15 @@ static esp_err_t create_device(void)
     ezb_zcl_power_config_cluster_desc_add_attr(pc, EZB_ZCL_ATTR_POWER_CONFIG_BATTERY_VOLTAGE_ID, &battery_voltage);
     ezb_zcl_power_config_cluster_desc_add_attr(pc, EZB_ZCL_ATTR_POWER_CONFIG_BATTERY_PERCENTAGE_REMAINING_ID,
                                                &battery_percent);
+    /* The library creates BatteryVoltage as read-only, as the ZCL specification has it, and
+     * then refuses to report it (error 0x0005, not found). Mark it reportable, like the percentage. */
+    ezb_zcl_attr_desc_t voltage_desc =
+        ezb_zcl_cluster_get_attr_desc(pc, EZB_ZCL_ATTR_POWER_CONFIG_BATTERY_VOLTAGE_ID, EZB_ZCL_STD_MANUF_CODE);
+    if (voltage_desc == EZB_INVALID_ZCL_ATTR_DESC ||
+        ezb_zcl_attr_desc_set_access(voltage_desc, EZB_ZCL_ATTR_ACCESS_READ | EZB_ZCL_ATTR_ACCESS_REPORTING) !=
+            EZB_ERR_NONE) {
+        ESP_LOGW(TAG, "BatteryVoltage could not be made reportable; only the percentage will be reported");
+    }
     ESP_RETURN_ON_FALSE(ezb_af_endpoint_add_cluster_desc(ep_desc, pc) == EZB_ERR_NONE, ESP_FAIL, TAG, "power cfg");
 
     ESP_RETURN_ON_FALSE(ezb_af_device_add_endpoint_desc(dev_desc, ep_desc) == EZB_ERR_NONE, ESP_FAIL, TAG, "endpoint");
@@ -407,6 +498,7 @@ static esp_err_t setup_commissioning(void)
     ESP_RETURN_ON_FALSE(ezb_bdb_set_secondary_channel_set(CONFIG_ZB_CHANNEL_MASK) == EZB_ERR_NONE, ESP_FAIL, TAG, "ch2");
     ESP_RETURN_ON_FALSE(ezb_app_signal_add_handler(zigbee_signal_handler) == EZB_ERR_NONE, ESP_FAIL, TAG, "signals");
     ezb_nwk_set_rx_on_when_idle(false); /* sleepy end device: radio off between polls */
+    ezb_nwk_set_min_join_lqi(CONFIG_ZB_MIN_JOIN_LQI);
     return ESP_OK;
 }
 
@@ -532,6 +624,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
 
 #ifdef CONFIG_PM_ENABLE
+    board_usb_guard_start(); /* before light sleep is switched on */
     const esp_pm_config_t pm = {
         .max_freq_mhz       = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
         .min_freq_mhz       = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,

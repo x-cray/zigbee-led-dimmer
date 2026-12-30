@@ -13,9 +13,17 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+#include "driver/usb_serial_jtag.h"
+#endif
+
+#define USB_HOST_WAIT_MS 3000 /* a host needs a moment to enumerate a freshly powered board */
 
 #define BATT_ADC_UNIT    ADC_UNIT_1
 #define BATT_ADC_CHANNEL ((adc_channel_t)CONFIG_BATT_ADC_CHANNEL) /* ch0: GPIO0 on C6, GPIO1 on H2 */
@@ -115,9 +123,72 @@ esp_err_t battery_read(battery_reading_t *out)
     return ESP_OK;
 }
 
+static bool usb_host_connected(void)
+{
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+    return usb_serial_jtag_is_connected(); /* true only for a host that sends SOF packets, not a charger */
+#else
+    return false;
+#endif
+}
+
+/* The driver's flag can drop for a few milliseconds while the host is still there (it
+ * counts ticks without a start-of-frame packet, and late ticks are handled in a burst).
+ * So a "no" is asked twice before it is believed. */
+static bool usb_host_gone(void)
+{
+    if (usb_host_connected()) {
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return !usb_host_connected();
+}
+
+/*
+ * A USB host (a computer, not a charger or power bank) means the board is on the bench,
+ * and USB is how it gets reflashed. Deep sleep switches the USB port off, so a board that
+ * deep-sleeps at every boot could only be rescued with the BOOT button. The cut-off
+ * therefore never deep-sleeps while a host is connected: the load stays off and held,
+ * and the board waits here. Returns once no host is connected.
+ */
+static void stay_awake_while_usb_host(void)
+{
+    /* The USB driver assumes "connected" at start-up and corrects itself within a few
+     * ticks, and a host takes a moment to enumerate a freshly powered board. So for the
+     * first seconds after power-up, wait for a host to show up. A timer wake-up from
+     * cut-off sleep skips the wait, to keep the periodic re-check short. */
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
+        while (!usb_host_connected() && esp_timer_get_time() < (int64_t)USB_HOST_WAIT_MS * 1000) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+    }
+    if (usb_host_gone()) {
+        return;
+    }
+
+    board_hold_load_off();
+    ESP_LOGW(TAG, "Cut-off, but a USB host is connected: staying awake so the board can still be flashed");
+    while (!usb_host_gone()) {
+        battery_reading_t r;
+        if (battery_read(&r) == ESP_OK) {
+            if (!r.present || r.pack_mv >= CONFIG_BATT_RECOVER_MV) {
+                ESP_LOGI(TAG, "Pack %lu mV: %s, restarting", (unsigned long)r.pack_mv,
+                         r.present ? "recharged" : "no pack");
+                s_cutoff_latch = 0;
+                esp_restart();
+            }
+            ESP_LOGW(TAG, "Cut-off hold: pack %lu mV, load off. Unplug USB to let the board sleep",
+                     (unsigned long)r.pack_mv);
+        }
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
 void battery_enter_cutoff_sleep(void)
 {
     s_cutoff_latch = LATCH_MAGIC;
+    stay_awake_while_usb_host();
     ESP_LOGW(TAG, "Low-voltage cut-off: deep sleep, re-check in %d min", CONFIG_BATT_CUTOFF_RECHECK_MIN);
     board_prepare_deep_sleep();
     esp_sleep_enable_timer_wakeup((uint64_t)CONFIG_BATT_CUTOFF_RECHECK_MIN * 60ULL * 1000000ULL);
@@ -156,7 +227,8 @@ static void monitor_task(void *arg)
     for (;;) {
         battery_reading_t r;
         if (battery_read(&r) == ESP_OK) {
-            ESP_LOGI(TAG, "Pack %lu mV (%u%%)", (unsigned long)r.pack_mv, r.percent);
+            ESP_LOGI(TAG, "Pack %lu mV (%u%%)%s", (unsigned long)r.pack_mv, r.percent,
+                     usb_host_connected() ? ", USB host connected" : "");
             if (s_report_cb) {
                 s_report_cb(&r);
             }

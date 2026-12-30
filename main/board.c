@@ -7,6 +7,11 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+#include "driver/usb_serial_jtag.h"
+#include "esp_pm.h"
+#endif
+
 static const char *TAG = "board";
 
 void board_init(void)
@@ -69,15 +74,77 @@ bool board_boot_button_held(uint32_t window_ms, uint32_t hold_ms)
     return false;
 }
 
-void board_prepare_deep_sleep(void)
+void board_hold_load_off(void)
 {
-    /* BEC switch and PWM gate low. The default pins are LP pads on both chips (C6:
-     * GPIO0-7, H2: GPIO7-14), so the hold survives deep sleep; the external
-     * pull-downs keep the MOSFETs off even without it. */
+    /* BEC switch and PWM gate low, and held there until dimmer_gpio_safe() releases the
+     * hold at the next boot. The default pins are LP pads on both chips (C6: GPIO0-7,
+     * H2: GPIO7-14), so the hold survives deep sleep; the external pull-downs keep the
+     * MOSFETs off even without it. */
     gpio_set_level(CONFIG_DIMMER_GPIO_BEC, 0);
     gpio_set_level(CONFIG_DIMMER_GPIO_PWM, 0);
     gpio_hold_en(CONFIG_DIMMER_GPIO_BEC);
     gpio_hold_en(CONFIG_DIMMER_GPIO_PWM);
+}
+
+#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+
+/*
+ * ESP-IDF already holds light sleep off while it sees a USB host (USJ_NO_AUTO_LS_ON_CONNECTION),
+ * but it lets go as soon as a few ticks pass without a start-of-frame packet, which can
+ * also happen with the host still there. One light sleep is then enough to kill the USB
+ * port for good: the host keeps the device listed, yet no data passes and the board
+ * cannot be flashed without the BOOT button. This lock does not depend on that
+ * moment-to-moment reading: the host is looked for once, over the first seconds after boot.
+ */
+#define USB_GUARD_SAMPLE_MS 500
+#define USB_GUARD_SAMPLES   10
+#define USB_GUARD_MIN_HITS  2
+
+static esp_pm_lock_handle_t s_usb_guard_lock;
+static esp_timer_handle_t   s_usb_guard_timer;
+static uint8_t              s_usb_guard_samples;
+static uint8_t              s_usb_guard_hits;
+
+static void usb_guard_sample(void *arg)
+{
+    if (usb_serial_jtag_is_connected()) {
+        s_usb_guard_hits++;
+    }
+    if (++s_usb_guard_samples < USB_GUARD_SAMPLES) {
+        return;
+    }
+    esp_timer_stop(s_usb_guard_timer);
+    if (s_usb_guard_hits >= USB_GUARD_MIN_HITS) {
+        ESP_LOGW(TAG, "USB host connected: light sleep stays off until the next reset");
+    } else {
+        esp_pm_lock_release(s_usb_guard_lock);
+        ESP_LOGI(TAG, "No USB host: light sleep allowed");
+    }
+}
+
+void board_usb_guard_start(void)
+{
+    const esp_timer_create_args_t args = {
+        .callback = usb_guard_sample,
+        .name     = "usb_guard",
+    };
+    ESP_ERROR_CHECK(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_guard", &s_usb_guard_lock));
+    ESP_ERROR_CHECK(esp_pm_lock_acquire(s_usb_guard_lock));
+    ESP_ERROR_CHECK(esp_timer_create(&args, &s_usb_guard_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(s_usb_guard_timer, (uint64_t)USB_GUARD_SAMPLE_MS * 1000));
+}
+
+#else
+
+void board_usb_guard_start(void)
+{
+}
+
+#endif
+
+void board_prepare_deep_sleep(void)
+{
+    board_hold_load_off();
 
 #if CONFIG_BOARD_XIAO_C6_RF_SWITCH
     /* Release the RF switch; the radio is off in deep sleep anyway. */

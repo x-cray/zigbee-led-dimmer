@@ -164,6 +164,26 @@ menu "Dimmer: Zigbee"
         hex "Channel mask to search when joining"
         default 0x07FFF800
 
+    config ZB_MIN_JOIN_LQI
+        int "Weakest link quality accepted when joining (0 to 255)"
+        default 1
+        range 0 255
+        help
+            When joining, the Zigbee library skips every device it hears with a link quality
+            below this value. Its own default is 75, which this radio only reaches at about
+            -49 dBm: a device a metre or two away. Measured on the XIAO ESP32-C6, the link
+            quality is about 95 at -44 dBm, 30 at -63 dBm, 14 at -70 dBm, 6 at -75 dBm,
+            1 at -79 dBm and 0 from -80 dBm down, although the radio still works well below
+            that. 1 reaches down to about -79 dBm. 0 accepts any device that is heard.
+
+    config ZB_SCAN_LOG
+        bool "Log the networks in range when no network could be joined"
+        default y
+        help
+            After a failed search, scan once more and log every device heard: its PAN ID,
+            channel, signal strength, and whether it permits joining. Costs about 2 s of
+            radio time per failed search, and only while the device is not on a network.
+
     config ZB_FACTORY_RESET_WINDOW_MS
         int "After boot, time window in which pressing BOOT starts a factory reset (ms)"
         default 2000
