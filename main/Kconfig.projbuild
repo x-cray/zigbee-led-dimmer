@@ -1,0 +1,175 @@
+menu "Dimmer: board"
+
+    config BOARD_XIAO_C6_RF_SWITCH
+        bool "Board has the XIAO ESP32-C6 antenna RF switch (GPIO3/GPIO14)"
+        default y if IDF_TARGET_ESP32C6
+        default n
+        help
+            Seeed XIAO ESP32-C6: GPIO3 low powers the RF switch, GPIO14 low selects the
+            ceramic antenna. Turn off for boards without it, such as the ESP32-H2 SuperMini.
+
+    config DIMMER_GPIO_BEC
+        int "GPIO that switches the BEC on (drives Q2, the 2N7000)"
+        default 1 if IDF_TARGET_ESP32C6
+        default 10
+        help
+            XIAO ESP32-C6: D1 = GPIO1. ESP32-H2 SuperMini: GPIO10.
+            High switches Q1 (IRF9540N) on and powers the BEC. Needs a 10k pull-down to GND.
+
+    config DIMMER_GPIO_PWM
+        int "GPIO that drives the PWM MOSFET gate (Q3)"
+        default 2 if IDF_TARGET_ESP32C6
+        default 11
+        help
+            XIAO ESP32-C6: D2 = GPIO2. ESP32-H2 SuperMini: GPIO11.
+            Through 100 ohm to the IRLZ44N gate, with a 100k gate pull-down.
+
+    config BATT_ADC_CHANNEL
+        int "ADC1 channel of the battery divider"
+        default 0
+        range 0 6
+        help
+            Channel 0 is GPIO0 (XIAO D0) on the ESP32-C6 and GPIO1 on the ESP32-H2.
+
+endmenu
+
+menu "Dimmer: light output"
+
+    config DIMMER_PWM_FREQ_HZ
+        int "PWM frequency (Hz)"
+        default 4880
+        range 500 20000
+        help
+            4880 Hz gives 14-bit resolution from the 80 MHz clock. Higher frequencies
+            lose resolution at the dim end.
+
+    config DIMMER_MIN_DUTY
+        int "PWM duty for the dimmest level (of 16383)"
+        default 16
+        range 0 2000
+        help
+            Raise this until Zigbee level 1 is just visible on your strip.
+
+    config DIMMER_MAX_DUTY
+        int "PWM duty for full brightness (of 16383)"
+        default 16383
+        range 100 16383
+        help
+            Lower this to cap the strip's maximum power (and battery drain).
+
+    config DIMMER_BEC_SETTLE_MS
+        int "Wait after switching the BEC on before starting PWM (ms)"
+        default 50
+        range 0 1000
+
+    config DIMMER_MIN_FADE_MS
+        int "Minimum fade for any brightness change (ms)"
+        default 300
+        range 0 5000
+        help
+            Applied even when Home Assistant asks for an instant change (transition 0).
+            Set to 0 to honour instant changes exactly.
+
+    config DIMMER_ON_FADE_MS
+        int "Fade when switched on without a transition time (ms)"
+        default 500
+        range 0 10000
+
+    config DIMMER_OFF_FADE_MS
+        int "Fade when switched off without a transition time (ms)"
+        default 800
+        range 0 10000
+
+endmenu
+
+menu "Dimmer: battery"
+
+    config BATT_DIVIDER_RATIO_X10000
+        int "Divider ratio x 10000 (pack voltage / ADC pin voltage)"
+        default 110000
+        help
+            1 Mohm over 100 kohm gives 11.0, entered as 110000.
+            Calibrate once: new = old * (multimeter pack voltage / reported pack voltage).
+
+    config BATT_OFFSET_MV
+        int "Offset added to the pack voltage (mV)"
+        default 0
+        range -2000 2000
+
+    config BATT_CELLS
+        int "Cells in series"
+        default 6
+        range 1 12
+
+    config BATT_CUTOFF_MV
+        int "Cut-off: pack voltage that switches everything off (mV)"
+        default 19500
+        help
+            19.5 V = 3.25 V/cell, for a balance-charged pack without a BMS.
+            18600 (3.1 V/cell) is only safe behind a BMS with a per-cell cut-off.
+
+    config BATT_RECOVER_MV
+        int "Pack voltage needed to leave cut-off (mV)"
+        default 21000
+        help
+            Only a charged pack reaches this, so the cut-off latches until you recharge.
+
+    config BATT_CUTOFF_COUNT
+        int "Consecutive low readings before cutting off"
+        default 3
+        range 1 20
+
+    config BATT_NO_PACK_MV
+        int "Below this the pack is treated as absent (USB bench power) and cut-off is skipped (mV)"
+        default 5000
+
+    config BATT_INTERVAL_ON_S
+        int "Measurement interval while the light is on (s)"
+        default 10
+        range 2 600
+
+    config BATT_INTERVAL_OFF_S
+        int "Measurement interval while the light is off (s)"
+        default 60
+        range 10 3600
+
+    config BATT_REPORT_MAX_S
+        int "Report battery to Zigbee at least this often (s)"
+        default 1800
+        range 60 86400
+
+    config BATT_CUTOFF_RECHECK_MIN
+        int "While in cut-off, wake to re-check the pack every N minutes"
+        default 60
+        range 5 1440
+
+endmenu
+
+menu "Dimmer: Zigbee"
+
+    config ZB_POLL_OFF_MS
+        int "Poll interval while the light is off (ms)"
+        default 3000
+        range 250 7000
+        help
+            How quickly a command reaches the device when it is asleep. Keep at or below
+            7000 so the parent does not drop buffered commands.
+
+    config ZB_POLL_ON_MS
+        int "Poll interval while the light is on (ms)"
+        default 250
+        range 100 7000
+
+    config ZB_CHANNEL_MASK
+        hex "Channel mask to search when joining"
+        default 0x07FFF800
+
+    config ZB_FACTORY_RESET_WINDOW_MS
+        int "After boot, time window in which pressing BOOT starts a factory reset (ms)"
+        default 2000
+
+    config ZB_FACTORY_RESET_HOLD_MS
+        int "How long BOOT must be held for a factory reset (ms)"
+        default 3000
+
+endmenu

@@ -1,0 +1,2 @@
+# ESP32-C6 only (from Espressif's light_sleep_end_device example)
+CONFIG_ESP_PHY_MAC_BB_PD=y
