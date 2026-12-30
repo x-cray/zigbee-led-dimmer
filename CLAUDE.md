@@ -1,7 +1,5 @@
 # Zigbee LED dimmer: project notes for Claude
 
-Handoff from a chat session (20 to 23 Dec 2026). Read `docs/ZB-battery-powered.md` for the hardware design and `README.md` for build, pairing and bench steps.
-
 ## What this is
 
 Battery-powered (6S Li-ion) 12 V LED strip, controlled over Zigbee from Home Assistant. One MCU board (Seeed XIAO ESP32-C6 or ESP32-H2 SuperMini) acts as a sleepy Zigbee end device, switches the pack to a 12 V BEC (IRF9540N + 2N7000), PWM-dims the strip (IRLZ44N), reports battery voltage, and latches a low-voltage cut-off.
@@ -28,7 +26,3 @@ Battery-powered (6S Li-ion) 12 V LED strip, controlled over Zigbee from Home Ass
 - First power-up from a current-limited bench supply, not the pack.
 - Pins and all tunables are in `main/Kconfig.projbuild`; per-target defaults are selected by `IDF_TARGET`.
 - Build: `idf.py set-target esp32c6` (or `esp32h2`), then `idf.py build flash monitor`.
-
-## Owner preferences
-
-British English, no em dashes.
