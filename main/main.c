@@ -1,21 +1,26 @@
 /*
- * Battery Zigbee LED dimmer for the Seeed XIAO ESP32-C6 or an ESP32-H2 SuperMini
+ * Battery Zigbee LED dimmer for the Seeed XIAO ESP32-C6
  *
  * Sleepy Zigbee end device exposing a dimmable light (On/Off + Level) and battery
  * voltage/percentage (Power Configuration). It switches the 6S pack to the 12 V BEC
  * with a high-side P-FET, PWM-dims the strip with a low-side N-FET, fades every change,
  * and latches a low-voltage cut-off.
  *
- * Fades: the Zigbee stack ramps CurrentLevel itself during a transition and reports
- * each step through the set-attribute callback. A raw-frame hook reads the requested
- * transition time first, so the dimmer can either follow the stack's steps smoothly
- * or, if the stack jumps straight to the target, fade over the requested time itself.
+ * Fades: the Zigbee stack carries out every level change itself and reports it through
+ * the set-attribute callback. For each command it first reports the level it already
+ * has, then moves one step every 100 ms (a single step, at once, for a transition time
+ * of 0). The dimmer follows those steps and smooths them. A MoveToLevel command is the
+ * exception: a raw-frame hook reads its target and transition time, and the dimmer fades
+ * there in one go. The stack's own path is not what the light should do then: when the
+ * command also switches the light on, the stack starts from the level stored before,
+ * not from dark.
  */
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -38,28 +43,28 @@
 #define MODEL_IDENTIFIER  "\x0d" "zb-led-dimmer"
 #define STORAGE_PARTITION "nvs"
 
-/* ZCL frame control */
-#define ZCL_FC_FRAME_TYPE_MASK     0x03
-#define ZCL_FC_CLUSTER_SPECIFIC    0x01
-#define ZCL_FC_DIRECTION_TO_CLIENT 0x08
-
-/* Level Control commands */
-#define LVL_CMD_MOVE_TO_LEVEL         0x00
-#define LVL_CMD_STEP                  0x02
-#define LVL_CMD_MOVE_TO_LEVEL_WITH_OO 0x04
-#define LVL_CMD_STEP_WITH_OO          0x06
-
-/* Smoothing when the stack ramps the level in steps */
+/* Smoothing of the steps in which the stack moves the level */
 #define STEP_FADE_MIN_MS 20
 #define STEP_FADE_MAX_MS 200
 #define STEP_DETECT_MS   300
 
-#define STEER_RETRY_MIN_MS 1000
-#define STEER_RETRY_MAX_MS (5 * 60 * 1000)
-#define JOIN_RETRY_MS      5000 /* after a join attempt that was given up part-way */
+/* A MoveToLevel command counts as in progress for its transition time plus this. The
+ * stack's last step for it arrives when the transition time is up. */
+#define MOVE_MARGIN_MS 2000
 
-/* After a failed search, list what is in range. Only when the next try is at least this
- * far away, so that the scan (about 2.3 s) is over before the search starts again. */
+/* Waits between tries to get onto the network, joining or rejoining */
+#define RETRY_MIN_MS  1000
+#define RETRY_MAX_MS  (5 * 60 * 1000)
+#define JOIN_RETRY_MS 5000 /* after a join attempt that was given up part-way */
+
+#define PARENT_LOST_LOG_GAP_MS (60 * 1000) /* the signal comes with every poll that fails */
+
+/* How long after the next poll was due the parent counts as answering again: see
+ * parent_timer_cb(). A failed poll is reported some tens of milliseconds after it is sent. */
+#define PARENT_ANSWER_MARGIN_MS 500
+
+/* After a failed search or rejoin, list what is in range. Only when the next try is at least
+ * this far away, so that the scan (about 2.3 s) is over before the next try starts. */
 #define SCAN_LOG_MIN_GAP_MS 8000
 #define SCAN_LOG_DELAY_MS   500
 #define SCAN_LOG_DURATION   3 /* 138 ms a channel, the same as the search itself */
@@ -72,19 +77,20 @@ static const char *TAG = "zb_dimmer";
 /* Owned by the Zigbee task (raw handler and attribute callbacks run there), or
  * touched elsewhere only while holding the Zigbee lock. */
 static struct {
-    bool     valid;
-    bool     stepping;
+    bool     active;  /* set by the command; counts while move_in_progress() says so */
+    bool     started; /* the fade to the target has been handed to the dimmer */
     uint8_t  target;
     uint32_t fade_ms;
     int64_t  t_us;
-} s_pending;
+} s_move; /* the last MoveToLevel command */
 static int64_t       s_last_level_us;
 static bool          s_on;
 static uint8_t       s_level = 254;
 static volatile bool s_joined;
 
-static esp_timer_handle_t s_commission_timer;
-static uint32_t           s_steer_retry_ms = STEER_RETRY_MIN_MS;
+static esp_timer_handle_t       s_commission_timer;
+static ezb_bdb_comm_mode_mask_t s_commission_mode;
+static uint32_t                 s_retry_ms = RETRY_MIN_MS;
 
 /* ------------------------------------------------------------------------- */
 /* Helpers                                                                    */
@@ -162,97 +168,73 @@ static void log_parent_link(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Transition tracking                                                        */
+/* Level changes                                                              */
 /* ------------------------------------------------------------------------- */
 
-/* Peek at Level Control commands before the stack handles them, to learn the
- * requested transition time. Always returns false so the stack processes the frame. */
+static bool move_in_progress(int64_t now_us)
+{
+    return s_move.active && (now_us - s_move.t_us) < ((int64_t)s_move.fade_ms + MOVE_MARGIN_MS) * 1000;
+}
+
+/* Hand the fade to the target of the MoveToLevel command to the dimmer. */
+static uint32_t start_move_fade(void)
+{
+    const uint32_t fade_ms = max_u32(s_move.fade_ms, CONFIG_DIMMER_MIN_FADE_MS);
+    s_move.started         = true;
+    dimmer_set_target(s_move.target ? s_move.target : 1, fade_ms);
+    return fade_ms;
+}
+
+/* Fade for one step of a level change that the stack makes on its own: as long as the
+ * gap to the step before when steps come in a row, else the configured minimum. */
+static uint32_t step_fade(int64_t now_us)
+{
+    const int64_t dt_ms = (now_us - s_last_level_us) / 1000;
+    const bool    row   = s_last_level_us && dt_ms < STEP_DETECT_MS;
+    s_last_level_us     = now_us;
+    return row ? clamp_u32((uint32_t)dt_ms, STEP_FADE_MIN_MS, STEP_FADE_MAX_MS) : CONFIG_DIMMER_MIN_FADE_MS;
+}
+
+/* Look at Level Control commands before the stack handles them, to learn the target and
+ * transition time of a MoveToLevel. Always returns false so the stack processes the frame. */
 static bool zcl_raw_frame_handler(const ezb_zcl_raw_frame_t *frame)
 {
     const ezb_zcl_cmd_hdr_t *hdr = frame ? frame->header : NULL;
     if (!hdr || hdr->dst_ep != LIGHT_EP || hdr->cluster_id != EZB_ZCL_CLUSTER_ID_LEVEL) {
         return false;
     }
-    if ((hdr->fc & ZCL_FC_FRAME_TYPE_MASK) != ZCL_FC_CLUSTER_SPECIFIC || (hdr->fc & ZCL_FC_DIRECTION_TO_CLIENT)) {
+    /* Only the cluster's own commands, sent to this light, from the standard command set. */
+    if (EZB_ZCL_CMD_FC_GET_FRAME_TYPE(hdr->fc) != EZB_ZCL_FRAME_TYPE_CLUSTER_SPECIFIC ||
+        EZB_ZCL_CMD_FC_IS_MANUF_SPEC(hdr->fc) || EZB_ZCL_CMD_FC_IS_TO_CLI_DIRECTION(hdr->fc)) {
         return false;
     }
 
+    const int64_t  now = esp_timer_get_time();
     const uint8_t *p   = frame->payload;
-    const uint16_t len = frame->payload_length;
-    uint8_t        target;
-    uint16_t       transition;
-
-    switch (hdr->cmd_id) {
-    case LVL_CMD_MOVE_TO_LEVEL:
-    case LVL_CMD_MOVE_TO_LEVEL_WITH_OO:
-        if (!p || len < 3) {
-            return false;
+    /* While the light is off, a MoveToLevel without On/Off leaves nothing to fade. */
+    const bool move_to_level = hdr->cmd_id == EZB_ZCL_CMD_LEVEL_MOVE_TO_LEVEL_WITH_ON_OFF_ID ||
+                               (hdr->cmd_id == EZB_ZCL_CMD_LEVEL_MOVE_TO_LEVEL_ID && s_on);
+    if (!move_to_level || !p || frame->payload_length < 3) {
+        /* Move, Step, Stop and the like: the stack moves the level in steps and the dimmer
+         * follows them. A MoveToLevel still in progress ends here, at the level the stack
+         * has reached. */
+        if (move_in_progress(now) && s_move.started && s_on) {
+            apply_output(CONFIG_DIMMER_MIN_FADE_MS);
         }
-        target     = p[0];
-        transition = (uint16_t)(p[1] | (p[2] << 8));
-        break;
-    case LVL_CMD_STEP:
-    case LVL_CMD_STEP_WITH_OO: {
-        if (!p || len < 4) {
-            return false;
-        }
-        int t      = (int)s_level + (p[0] == 0 ? (int)p[1] : -(int)p[1]);
-        target     = (uint8_t)(t < 1 ? 1 : (t > 254 ? 254 : t));
-        transition = (uint16_t)(p[2] | (p[3] << 8));
-    } break;
-    default:
-        /* Move / Stop: the stack ramps CurrentLevel at a rate; each step gets smoothed. */
-        s_pending.valid = false;
+        s_move.active = false;
         return false;
     }
 
-    s_pending.valid    = true;
-    s_pending.stepping = false;
-    s_pending.target   = target;
-    s_pending.fade_ms  = (transition == 0xFFFF) ? CONFIG_DIMMER_ON_FADE_MS : (uint32_t)transition * 100U;
-    s_pending.t_us     = esp_timer_get_time();
-    ESP_LOGI(TAG, "Level command 0x%02x: target %u over %lu ms", hdr->cmd_id, target,
-             (unsigned long)s_pending.fade_ms);
+    const uint16_t transition = (uint16_t)(p[1] | (p[2] << 8));
+    s_move.active             = true;
+    s_move.started            = false;
+    s_move.target             = p[0];
+    s_move.fade_ms            = (transition == 0xFFFF) ? CONFIG_DIMMER_ON_FADE_MS : (uint32_t)transition * 100U;
+    s_move.t_us               = now;
+    ESP_LOGI(TAG, "Level command 0x%02x: target %u over %lu ms", hdr->cmd_id, s_move.target,
+             (unsigned long)s_move.fade_ms);
     log_parent_link();
     return false;
-}
-
-static bool pending_is_live(int64_t now_us)
-{
-    return s_pending.valid && (now_us - s_pending.t_us) < ((int64_t)s_pending.fade_ms + 2000) * 1000;
-}
-
-static uint32_t fade_for_level_update(uint8_t level, int64_t now_us)
-{
-    const uint32_t dt_ms = s_last_level_us ? (uint32_t)((now_us - s_last_level_us) / 1000) : UINT32_MAX;
-    s_last_level_us      = now_us;
-
-    if (pending_is_live(now_us)) {
-        if (level == s_pending.target) {
-            /* Either the stack jumped straight to the target (fade over the requested
-             * time ourselves) or this is the last of its steps. */
-            const uint32_t fade = s_pending.stepping ? clamp_u32(dt_ms, STEP_FADE_MIN_MS, STEP_FADE_MAX_MS)
-                                                     : max_u32(s_pending.fade_ms, CONFIG_DIMMER_MIN_FADE_MS);
-            s_pending.valid = false;
-            return fade;
-        }
-        s_pending.stepping = true; /* the stack is ramping the level itself */
-        return clamp_u32(dt_ms, STEP_FADE_MIN_MS, STEP_FADE_MAX_MS);
-    }
-
-    s_pending.valid = false;
-    if (dt_ms < STEP_DETECT_MS) {
-        return clamp_u32(dt_ms, STEP_FADE_MIN_MS, STEP_FADE_MAX_MS); /* Move command ramp */
-    }
-    return CONFIG_DIMMER_MIN_FADE_MS;
-}
-
-static uint32_t fade_for_on_off(bool on, int64_t now_us)
-{
-    if (pending_is_live(now_us) && !s_pending.stepping && (now_us - s_pending.t_us) < 300000) {
-        return max_u32(s_pending.fade_ms, CONFIG_DIMMER_MIN_FADE_MS); /* MoveToLevelWithOnOff */
-    }
-    return on ? CONFIG_DIMMER_ON_FADE_MS : CONFIG_DIMMER_OFF_FADE_MS;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -268,18 +250,39 @@ static void handle_set_attr(const ezb_zcl_set_attr_value_message_t *msg)
     const int64_t              now  = esp_timer_get_time();
 
     if (msg->info.cluster_id == EZB_ZCL_CLUSTER_ID_ON_OFF && attr->id == EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID) {
-        s_on                = *(const uint8_t *)attr->data.value != 0;
-        const uint32_t fade = fade_for_on_off(s_on, now);
+        s_on = *(const uint8_t *)attr->data.value != 0;
+        uint32_t fade;
+        if (s_on && move_in_progress(now) && !s_move.started) {
+            fade = start_move_fade(); /* MoveToLevelWithOnOff from off: from dark to its target */
+        } else {
+            s_move.active = false;
+            fade          = s_on ? CONFIG_DIMMER_ON_FADE_MS : CONFIG_DIMMER_OFF_FADE_MS;
+            apply_output(fade);
+        }
         ESP_LOGI(TAG, "On/Off -> %s (fade %lu ms)", s_on ? "on" : "off", (unsigned long)fade);
         log_parent_link();
-        apply_output(fade);
     } else if (msg->info.cluster_id == EZB_ZCL_CLUSTER_ID_LEVEL && attr->id == EZB_ZCL_ATTR_LEVEL_CURRENT_LEVEL_ID) {
-        const uint8_t  level = *(const uint8_t *)attr->data.value;
-        const uint32_t fade  = fade_for_level_update(level, now);
-        s_level              = level;
-        ESP_LOGD(TAG, "Level -> %u (fade %lu ms)", level, (unsigned long)fade);
-        if (s_on) {
-            apply_output(fade);
+        const uint8_t level   = *(const uint8_t *)attr->data.value;
+        const bool    changed = level != s_level;
+        s_level               = level;
+        if (move_in_progress(now)) {
+            /* The first report after the command shows that the stack has taken it. From
+             * then on the dimmer is on its own way to the target, and the stack's steps
+             * towards it are only noted. */
+            if (s_on && !s_move.started) {
+                const uint32_t fade = start_move_fade();
+                ESP_LOGI(TAG, "Level -> %u: fading to %u over %lu ms", level, s_move.target, (unsigned long)fade);
+            } else {
+                ESP_LOGI(TAG, "Level -> %u (MoveToLevel to %u in progress)", level, s_move.target);
+            }
+        } else if (changed) {
+            const uint32_t fade = step_fade(now);
+            ESP_LOGI(TAG, "Level -> %u (fade %lu ms)", level, (unsigned long)fade);
+            if (s_on) {
+                apply_output(fade);
+            }
+        } else {
+            ESP_LOGI(TAG, "Level -> %u (no change)", level);
         }
     }
 }
@@ -300,29 +303,36 @@ static void zcl_core_action_handler(ezb_zcl_core_action_callback_id_t callback_i
 /* Commissioning                                                              */
 /* ------------------------------------------------------------------------- */
 
-static void commission_timer_cb(void *arg)
+/* The wait before the next try to get onto the network. It doubles from one try to the
+ * next, so that a network that stays away does not keep the radio searching, and starts
+ * again from the minimum once the device is on a network. */
+static uint32_t next_retry_ms(void)
 {
-    const ezb_bdb_comm_mode_mask_t mode = (ezb_bdb_comm_mode_mask_t)(uintptr_t)arg;
-    esp_zigbee_lock_acquire(portMAX_DELAY);
-    ezb_bdb_start_top_level_commissioning(mode);
-    esp_zigbee_lock_release();
+    const uint32_t delay_ms = s_retry_ms;
+    s_retry_ms              = delay_ms * 2 > RETRY_MAX_MS ? RETRY_MAX_MS : delay_ms * 2;
+    return delay_ms;
 }
 
+/* Call from the Zigbee task or with the lock held. A new call replaces a pending one. */
 static void schedule_commissioning(ezb_bdb_comm_mode_mask_t mode, uint32_t delay_ms)
 {
-    if (s_commission_timer) {
-        esp_timer_stop(s_commission_timer);
-        esp_timer_delete(s_commission_timer);
-        s_commission_timer = NULL;
+    esp_timer_stop(s_commission_timer); /* fails when it is not running, which is fine */
+    s_commission_mode = mode;
+    esp_timer_start_once(s_commission_timer, (uint64_t)delay_ms * 1000);
+}
+
+static void commission_timer_cb(void *arg)
+{
+    esp_zigbee_lock_acquire(portMAX_DELAY);
+    const ezb_err_t err = ezb_bdb_start_top_level_commissioning(s_commission_mode);
+    if (err != EZB_ERR_NONE) {
+        /* No signal will report on a try that did not start, so the next one is set here. */
+        const uint32_t delay_ms = next_retry_ms();
+        ESP_LOGW(TAG, "Commissioning did not start (0x%04x), next try in %lu s", (unsigned)err,
+                 (unsigned long)(delay_ms / 1000));
+        schedule_commissioning(s_commission_mode, delay_ms);
     }
-    const esp_timer_create_args_t args = {
-        .callback = commission_timer_cb,
-        .arg      = (void *)(uintptr_t)mode,
-        .name     = "zb_commission",
-    };
-    if (esp_timer_create(&args, &s_commission_timer) == ESP_OK) {
-        esp_timer_start_once(s_commission_timer, (uint64_t)delay_ms * 1000);
-    }
+    esp_zigbee_lock_release();
 }
 
 #if CONFIG_ZB_SCAN_LOG
@@ -373,8 +383,11 @@ static void scan_timer_cb(void *arg)
 }
 
 /* Purely a log aid: it never starts or delays a join. */
-static void scan_log_start(void)
+static void scan_log_start(uint32_t next_try_ms)
 {
+    if (next_try_ms < SCAN_LOG_MIN_GAP_MS) {
+        return;
+    }
     if (!s_scan_timer) {
         const esp_timer_create_args_t args = {
             .callback = scan_timer_cb,
@@ -387,16 +400,76 @@ static void scan_log_start(void)
     esp_timer_stop(s_scan_timer); /* fails when it is not running, which is fine */
     esp_timer_start_once(s_scan_timer, (uint64_t)SCAN_LOG_DELAY_MS * 1000);
 }
+#else
+static inline void scan_log_start(uint32_t next_try_ms)
+{
+}
 #endif
+
+/* ------------------------------------------------------------------------- */
+/* Parent watch                                                               */
+/* ------------------------------------------------------------------------- */
+
+static esp_timer_handle_t s_parent_timer;
+static int64_t            s_parent_silent_us; /* first failure since the parent last answered; 0 while it answers */
+static int64_t            s_parent_fail_us;   /* latest failure */
+static uint32_t           s_parent_fails;
+
+/*
+ * The library reports every poll, and every frame, that the parent did not acknowledge, but
+ * not the first one it acknowledges again. After a failed poll it polls again one keep-alive
+ * interval later. So when that interval and a margin have passed without another failure,
+ * the parent has answered.
+ */
+static void parent_timer_cb(void *arg)
+{
+    esp_zigbee_lock_acquire(portMAX_DELAY);
+    if (s_parent_silent_us) {
+        const int64_t due_us = s_parent_fail_us +
+                               ((int64_t)ezb_nwk_get_keepalive_interval() + PARENT_ANSWER_MARGIN_MS) * 1000;
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us < due_us) {
+            /* Another failure came in while this waited for the lock, or the poll interval
+             * has grown since the timer was set. */
+            esp_timer_start_once(s_parent_timer, due_us - now_us);
+        } else {
+            if (s_joined) {
+                /* first to last failure, rounded to a tenth of a second */
+                const uint32_t tenths = (uint32_t)((s_parent_fail_us - s_parent_silent_us + 50000) / 100000);
+                ESP_LOGI(TAG, "Parent answers again (failures: %lu, over %lu.%lu s)", (unsigned long)s_parent_fails,
+                         (unsigned long)(tenths / 10), (unsigned long)(tenths % 10));
+            }
+            s_parent_silent_us = 0;
+        }
+    }
+    esp_zigbee_lock_release();
+}
+
+/* Runs in the Zigbee task for every poll or frame that the parent did not acknowledge. */
+static void parent_no_answer(void)
+{
+    const int64_t now_us = esp_timer_get_time();
+    if (!s_parent_silent_us) {
+        s_parent_silent_us = now_us;
+        s_parent_fails     = 0;
+        ESP_LOGW(TAG, "Parent does not answer");
+    }
+    s_parent_fails++;
+    s_parent_fail_us = now_us;
+    esp_timer_stop(s_parent_timer); /* fails when it is not running, which is fine */
+    esp_timer_start_once(s_parent_timer,
+                         ((uint64_t)ezb_nwk_get_keepalive_interval() + PARENT_ANSWER_MARGIN_MS) * 1000);
+}
 
 /* Runs in the Zigbee task once the device is on a network. */
 static void on_joined(void)
 {
-    s_joined         = true;
-    s_steer_retry_ms = STEER_RETRY_MIN_MS;
+    s_joined           = true;
+    s_retry_ms         = RETRY_MIN_MS;
+    s_parent_silent_us = 0;
     ezb_nwk_set_keepalive_interval(dimmer_is_powered() ? CONFIG_ZB_POLL_ON_MS : CONFIG_ZB_POLL_OFF_MS);
 
-    /* The light always starts off after a reboot; tell the coordinator so the UI matches. */
+    /* The stack keeps the level across a reboot; pick it up from there. */
     ezb_zcl_attr_desc_t level_desc = ezb_zcl_get_attr_desc(LIGHT_EP, EZB_ZCL_CLUSTER_ID_LEVEL, EZB_ZCL_CLUSTER_SERVER,
                                                            EZB_ZCL_ATTR_LEVEL_CURRENT_LEVEL_ID, EZB_ZCL_STD_MANUF_CODE);
     if (level_desc) {
@@ -405,8 +478,9 @@ static void on_joined(void)
             s_level = level;
         }
     }
-    s_on = false;
-    set_on_off_attr(false);
+    /* Tell the coordinator the state the light is really in, so that the UI matches: off
+     * after a reboot, and as it was when the device left a network and has joined again. */
+    set_on_off_attr(s_on);
     report_attr(EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID);
     log_parent_link();
     ESP_LOGI(TAG, "On network: PAN 0x%04hx, channel %d, short 0x%04hx", ezb_nwk_get_panid(),
@@ -436,8 +510,11 @@ static bool zigbee_signal_handler(const ezb_app_signal_t *app_signal)
                 on_joined();
             }
         } else {
-            ESP_LOGW(TAG, "%s failed (0x%02x), retrying", ezb_app_signal_to_string(type), status);
-            schedule_commissioning(EZB_BDB_MODE_INITIALIZATION, 1000);
+            const uint32_t delay_ms = next_retry_ms();
+            ESP_LOGW(TAG, "%s failed (0x%02x), next try in %lu s", ezb_app_signal_to_string(type), status,
+                     (unsigned long)(delay_ms / 1000));
+            schedule_commissioning(EZB_BDB_MODE_INITIALIZATION, delay_ms);
+            scan_log_start(delay_ms);
         }
     } break;
 
@@ -447,26 +524,69 @@ static bool zigbee_signal_handler(const ezb_app_signal_t *app_signal)
             ESP_LOGI(TAG, "Joined network");
             on_joined();
         } else {
-            const uint32_t delay_ms = s_steer_retry_ms;
+            const uint32_t delay_ms = next_retry_ms();
             ESP_LOGW(TAG, "No network to join (0x%02x), next try in %lu s", status, (unsigned long)(delay_ms / 1000));
             schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, delay_ms);
-            s_steer_retry_ms = delay_ms * 2 > STEER_RETRY_MAX_MS ? STEER_RETRY_MAX_MS : delay_ms * 2;
-#if CONFIG_ZB_SCAN_LOG
-            if (delay_ms >= SCAN_LOG_MIN_GAP_MS) {
-                scan_log_start();
-            }
-#endif
+            scan_log_start(delay_ms);
         }
     } break;
 
     case EZB_ZDO_SIGNAL_LEAVE: {
-        /* Also raised when a join attempt is given up part-way, before the device was let in.
-         * That retry waits long enough for a scan log that has just started to finish. */
-        const bool was_joined = s_joined;
-        ESP_LOGW(TAG, "%s", was_joined ? "Left the network; will look for one to join"
-                                       : "Join attempt did not complete; will try again");
-        s_joined = false;
-        schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, was_joined ? 2000 : JOIN_RETRY_MS);
+        const ezb_zdo_signal_leave_params_t *leave      = ezb_app_signal_get_params(app_signal);
+        const bool                           was_joined = s_joined;
+        s_joined                                        = false;
+        if (leave && leave->leave_type == EZB_ZDO_LEAVE_TYPE_REJOIN) {
+            /* The parent tells the device to come in again: it does that to a child it has
+             * dropped from its table, after a long time out of reach, say. The library still
+             * has the network's key and addresses, and initialisation rejoins with them, as
+             * it does at boot. */
+            ESP_LOGW(TAG, "Told to rejoin the network");
+            schedule_commissioning(EZB_BDB_MODE_INITIALIZATION, RETRY_MIN_MS);
+        } else {
+            /* Also raised when a join attempt is given up part-way, before the device was let
+             * in. That retry waits long enough for a scan log that has just started to finish. */
+            ESP_LOGW(TAG, "%s", was_joined ? "Left the network; will look for one to join"
+                                           : "Join attempt did not complete; will try again");
+            schedule_commissioning(EZB_BDB_MODE_NETWORK_STEERING, was_joined ? 2000 : JOIN_RETRY_MS);
+        }
+    } break;
+
+    case EZB_ZDO_SIGNAL_PARENT_LOST: {
+        /* No poll has been answered for the whole end-device timeout (64 minutes), and the
+         * signal comes again with every poll that fails from then on. The library keeps
+         * polling the parent it had, so the link picks up again if that parent comes back.
+         * It does not look for another parent, and while it counts itself as joined it
+         * ignores a request to rejoin. A restart does it: at boot the device rejoins through
+         * whatever is in range, with the growing waits of next_retry_ms(). A restart also
+         * switches the strip off, so a light that is on is left alone.
+         *
+         * The library can rejoin without a restart (a leave with the rejoin flag, then
+         * initialisation), but it erases the network data from flash at the leave and
+         * writes it back only when the rejoin has succeeded. A reset in between, a flat
+         * pack for one, would lose the pairing. */
+        static int64_t next_log_us;
+        parent_no_answer();
+        if (!s_on && !dimmer_is_powered()) {
+            ESP_LOGW(TAG, "Parent lost: restarting to rejoin the network");
+            esp_restart();
+        }
+        const int64_t now = esp_timer_get_time();
+        if (now >= next_log_us) {
+            ESP_LOGW(TAG, "Parent lost while the light is on: still polling it, no restart");
+            next_log_us = now + (int64_t)PARENT_LOST_LOG_GAP_MS * 1000;
+        }
+    } break;
+
+    case EZB_NWK_SIGNAL_NETWORK_STATUS: {
+        /* Until the end-device timeout is up, a poll or frame that the parent does not
+         * acknowledge is reported here; after it, as EZB_ZDO_SIGNAL_PARENT_LOST. */
+        const ezb_nwk_signal_network_status_params_t *status = ezb_app_signal_get_params(app_signal);
+        if (status && status->status == EZB_NWK_NETWORK_STATUS_PARENT_LINK_FAILURE) {
+            parent_no_answer();
+        } else {
+            ESP_LOGI(TAG, "Zigbee signal: %s (0x%02x), status 0x%02x", ezb_app_signal_to_string(type), type,
+                     status ? status->status : 0xff);
+        }
     } break;
 
     default:
@@ -527,6 +647,16 @@ static esp_err_t setup_commissioning(void)
     ESP_RETURN_ON_FALSE(ezb_bdb_set_primary_channel_set(CONFIG_ZB_CHANNEL_MASK) == EZB_ERR_NONE, ESP_FAIL, TAG, "ch");
     ESP_RETURN_ON_FALSE(ezb_bdb_set_secondary_channel_set(CONFIG_ZB_CHANNEL_MASK) == EZB_ERR_NONE, ESP_FAIL, TAG, "ch2");
     ESP_RETURN_ON_FALSE(ezb_app_signal_add_handler(zigbee_signal_handler) == EZB_ERR_NONE, ESP_FAIL, TAG, "signals");
+    const esp_timer_create_args_t timer = {
+        .callback = commission_timer_cb,
+        .name     = "zb_commission",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&timer, &s_commission_timer), TAG, "timer");
+    const esp_timer_create_args_t parent_timer = {
+        .callback = parent_timer_cb,
+        .name     = "zb_parent",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&parent_timer, &s_parent_timer), TAG, "parent timer");
     ezb_nwk_set_rx_on_when_idle(false); /* sleepy end device: radio off between polls */
     ezb_nwk_set_min_join_lqi(CONFIG_ZB_MIN_JOIN_LQI);
     return ESP_OK;

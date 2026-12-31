@@ -1,27 +1,17 @@
 menu "Dimmer: board"
 
-    config BOARD_XIAO_C6_RF_SWITCH
-        bool "Board has the XIAO ESP32-C6 antenna RF switch (GPIO3/GPIO14)"
-        default y if IDF_TARGET_ESP32C6
-        default n
-        help
-            Seeed XIAO ESP32-C6: GPIO3 low powers the RF switch, GPIO14 low selects the
-            ceramic antenna. Turn off for boards without it, such as the ESP32-H2 SuperMini.
-
     config DIMMER_GPIO_BEC
         int "GPIO that switches the BEC on (drives Q2, the 2N7000)"
-        default 1 if IDF_TARGET_ESP32C6
-        default 10
+        default 1
         help
-            XIAO ESP32-C6: D1 = GPIO1. ESP32-H2 SuperMini: GPIO10.
+            D1 on the XIAO ESP32-C6 is GPIO1.
             High switches Q1 (IRF9540N) on and powers the BEC. Needs a 10k pull-down to GND.
 
     config DIMMER_GPIO_PWM
         int "GPIO that drives the PWM MOSFET gate (Q3)"
-        default 2 if IDF_TARGET_ESP32C6
-        default 11
+        default 2
         help
-            XIAO ESP32-C6: D2 = GPIO2. ESP32-H2 SuperMini: GPIO11.
+            D2 on the XIAO ESP32-C6 is GPIO2.
             Through 100 ohm to the IRLZ44N gate, with a 100k gate pull-down.
 
     config BATT_ADC_CHANNEL
@@ -29,7 +19,7 @@ menu "Dimmer: board"
         default 0
         range 0 6
         help
-            Channel 0 is GPIO0 (XIAO D0) on the ESP32-C6 and GPIO1 on the ESP32-H2.
+            Channel 0 is GPIO0, D0 on the XIAO ESP32-C6.
 
 endmenu
 
@@ -38,10 +28,11 @@ menu "Dimmer: light output"
     config DIMMER_PWM_FREQ_HZ
         int "PWM frequency (Hz)"
         default 4880
-        range 500 20000
+        range 500 4880
         help
-            4880 Hz gives 14-bit resolution from the 80 MHz clock. Higher frequencies
-            lose resolution at the dim end.
+            4880 Hz is the highest frequency the 80 MHz clock gives at the 14-bit
+            resolution the firmware uses (80 MHz / 16384 = 4882 Hz). The PWM timer
+            cannot be set up for more, and the firmware would not start.
 
     config DIMMER_MIN_DUTY
         int "PWM duty for the dimmest level (of 16383)"
@@ -165,24 +156,26 @@ menu "Dimmer: Zigbee"
         default 0x07FFF800
 
     config ZB_MIN_JOIN_LQI
-        int "Weakest link quality accepted when joining (0 to 255)"
-        default 1
+        int "Weakest link quality accepted when joining or rejoining (0 to 255)"
+        default 0
         range 0 255
         help
-            When joining, the Zigbee library skips every device it hears with a link quality
-            below this value. Its own default is 75, which this radio only reaches at about
-            -49 dBm: a device a metre or two away. Measured on the XIAO ESP32-C6, the link
-            quality is about 95 at -44 dBm, 30 at -63 dBm, 14 at -70 dBm, 6 at -75 dBm,
-            1 at -79 dBm and 0 from -80 dBm down, although the radio still works well below
-            that. 1 reaches down to about -79 dBm. 0 accepts any device that is heard.
+            When joining, and when rejoining after a reset, the Zigbee library skips every
+            device it hears with a link quality below this value. Its own default is 75,
+            which this radio only reaches at about -49 dBm: a device a metre or two away.
+            Measured on the XIAO ESP32-C6, the link quality is about 95 at -44 dBm, 30 at
+            -63 dBm, 14 at -70 dBm, 6 at -75 dBm, 1 at -79 dBm and 0 from -80 dBm down,
+            although the radio still works well below that: commands arrived at -87 dBm.
+            0 accepts any device that is heard. 1 reaches down to about -79 dBm, and a
+            coordinator heard more weakly than that is then refused at every rejoin.
 
     config ZB_SCAN_LOG
-        bool "Log the networks in range when no network could be joined"
+        bool "Log the networks in range when no network could be joined or rejoined"
         default y
         help
-            After a failed search, scan once more and log every device heard: its PAN ID,
-            channel, signal strength, and whether it permits joining. Costs about 2 s of
-            radio time per failed search, and only while the device is not on a network.
+            After a failed search or rejoin, scan once more and log every device heard: its
+            PAN ID, channel, signal strength, and whether it permits joining. Costs about 2 s
+            of radio time per failed try, and only while the device is not on a network.
 
     config ZB_FACTORY_RESET_WINDOW_MS
         int "After boot, time window in which pressing BOOT starts a factory reset (ms)"

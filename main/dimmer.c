@@ -15,7 +15,6 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -28,12 +27,12 @@
 #define PWM_TIMER    LEDC_TIMER_0
 #define PWM_CHANNEL  LEDC_CHANNEL_0
 #define PWM_RES      LEDC_TIMER_14_BIT
-#define PWM_DUTY_MAX ((1U << 14) - 1U) /* ESP32-C6 cannot output 2^res at max resolution */
 #define FADE_TICK_MS 10
-#define EV_OFF       BIT0
 
-#if CONFIG_DIMMER_MAX_DUTY > 16383
-#error "CONFIG_DIMMER_MAX_DUTY must be <= 16383"
+/* The ESP32-C6 cannot output a duty of 2^14 at this resolution. The brightness table never
+ * holds more than the larger of the two duty settings. */
+#if CONFIG_DIMMER_MAX_DUTY > 16383 || CONFIG_DIMMER_MIN_DUTY > 16383
+#error "CONFIG_DIMMER_MAX_DUTY and CONFIG_DIMMER_MIN_DUTY must be <= 16383"
 #endif
 
 typedef struct {
@@ -43,11 +42,10 @@ typedef struct {
 
 static const char *TAG = "dimmer";
 
-static QueueHandle_t      s_queue;
-static EventGroupHandle_t s_events;
-static dimmer_power_cb_t  s_power_cb;
-static volatile bool      s_powered;
-static uint16_t           s_lut[255];
+static QueueHandle_t     s_queue;
+static dimmer_power_cb_t s_power_cb;
+static volatile bool     s_powered;
+static uint16_t          s_lut[255];
 #ifdef CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_no_sleep_lock;
 #endif
@@ -74,9 +72,7 @@ static uint32_t level_to_duty(float level)
     }
     const int   i    = (int)level;
     const float frac = level - (float)i;
-    const float d    = (float)s_lut[i] + frac * ((float)s_lut[i + 1] - (float)s_lut[i]);
-    uint32_t    duty = (uint32_t)lroundf(d);
-    return duty > PWM_DUTY_MAX ? PWM_DUTY_MAX : duty;
+    return (uint32_t)lroundf((float)s_lut[i] + frac * ((float)s_lut[i + 1] - (float)s_lut[i]));
 }
 
 static void apply_level(float level)
@@ -94,7 +90,6 @@ static void bec_power(bool on)
 #ifdef CONFIG_PM_ENABLE
         esp_pm_lock_acquire(s_no_sleep_lock); /* PWM needs the 80 MHz clock: no light sleep while lit */
 #endif
-        xEventGroupClearBits(s_events, EV_OFF);
         gpio_set_level(CONFIG_DIMMER_GPIO_BEC, 1);
         s_powered = true;
         ESP_LOGI(TAG, "BEC on");
@@ -113,7 +108,6 @@ static void bec_power(bool on)
 #ifdef CONFIG_PM_ENABLE
         esp_pm_lock_release(s_no_sleep_lock);
 #endif
-        xEventGroupSetBits(s_events, EV_OFF);
     }
 }
 
@@ -183,7 +177,6 @@ esp_err_t dimmer_init(dimmer_power_cb_t power_cb)
 {
     s_power_cb = power_cb;
     build_lut();
-    dimmer_gpio_safe();
 
     const ledc_timer_config_t timer = {
         .speed_mode      = PWM_MODE,
@@ -212,10 +205,8 @@ esp_err_t dimmer_init(dimmer_power_cb_t power_cb)
     ESP_RETURN_ON_ERROR(esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "dimmer", &s_no_sleep_lock), TAG, "PM lock");
 #endif
 
-    s_queue  = xQueueCreate(1, sizeof(dimmer_cmd_t));
-    s_events = xEventGroupCreate();
-    ESP_RETURN_ON_FALSE(s_queue && s_events, ESP_ERR_NO_MEM, TAG, "queue");
-    xEventGroupSetBits(s_events, EV_OFF);
+    s_queue = xQueueCreate(1, sizeof(dimmer_cmd_t));
+    ESP_RETURN_ON_FALSE(s_queue, ESP_ERR_NO_MEM, TAG, "queue");
 
     ESP_RETURN_ON_FALSE(xTaskCreate(dimmer_task, "dimmer", 3072, NULL, 6, NULL) == pdPASS, ESP_ERR_NO_MEM, TAG,
                         "task");
@@ -239,6 +230,8 @@ bool dimmer_is_powered(void)
 
 bool dimmer_wait_off(uint32_t timeout_ms)
 {
-    const EventBits_t bits = xEventGroupWaitBits(s_events, EV_OFF, pdFALSE, pdTRUE, pdMS_TO_TICKS(timeout_ms));
-    return (bits & EV_OFF) != 0;
+    for (uint32_t waited_ms = 0; s_powered && waited_ms < timeout_ms; waited_ms += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return !s_powered;
 }

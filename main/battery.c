@@ -1,7 +1,6 @@
 /*
- * Pack voltage measurement (1M/100k divider into ADC1 channel 0: GPIO0 = XIAO D0 on the
- * ESP32-C6, GPIO1 on the ESP32-H2 SuperMini),
- * rough state of charge, and a latched low-voltage cut-off.
+ * Pack voltage measurement (1M/100k divider into ADC1 channel 0: GPIO0, D0 on the XIAO
+ * ESP32-C6), rough state of charge, and a latched low-voltage cut-off.
  */
 #include "battery.h"
 
@@ -19,14 +18,10 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
-#include "driver/usb_serial_jtag.h"
-#endif
-
 #define USB_HOST_WAIT_MS 3000 /* a host needs a moment to enumerate a freshly powered board */
 
 #define BATT_ADC_UNIT    ADC_UNIT_1
-#define BATT_ADC_CHANNEL ((adc_channel_t)CONFIG_BATT_ADC_CHANNEL) /* ch0: GPIO0 on C6, GPIO1 on H2 */
+#define BATT_ADC_CHANNEL ((adc_channel_t)CONFIG_BATT_ADC_CHANNEL) /* channel 0 is GPIO0 */
 #define BATT_ADC_ATTEN   ADC_ATTEN_DB_12
 #define BATT_SAMPLES     16
 #define LATCH_MAGIC      0x4C56434FU /* "LVCO" */
@@ -95,7 +90,7 @@ esp_err_t battery_init(void)
     return ESP_OK;
 }
 
-esp_err_t battery_read(battery_reading_t *out)
+static esp_err_t battery_read(battery_reading_t *out)
 {
     ESP_RETURN_ON_FALSE(out && s_adc, ESP_ERR_INVALID_STATE, TAG, "not initialised");
 
@@ -123,72 +118,53 @@ esp_err_t battery_read(battery_reading_t *out)
     return ESP_OK;
 }
 
-static bool usb_host_connected(void)
-{
-#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
-    return usb_serial_jtag_is_connected(); /* true only for a host that sends SOF packets, not a charger */
-#else
-    return false;
-#endif
-}
-
 /* The driver's flag can drop for a few milliseconds while the host is still there (it
  * counts ticks without a start-of-frame packet, and late ticks are handled in a burst).
  * So a "no" is asked twice before it is believed. */
 static bool usb_host_gone(void)
 {
-    if (usb_host_connected()) {
+    if (board_usb_host_connected()) {
         return false;
     }
     vTaskDelay(pdMS_TO_TICKS(50));
-    return !usb_host_connected();
+    return !board_usb_host_connected();
 }
 
 /*
- * A USB host (a computer, not a charger or power bank) means the board is on the bench,
- * and USB is how it gets reflashed. Deep sleep switches the USB port off, so a board that
- * deep-sleeps at every boot could only be rescued with the BOOT button. The cut-off
- * therefore never deep-sleeps while a host is connected: the load stays off and held,
- * and the board waits here. Returns once no host is connected.
+ * A USB host (a computer, not a charger or power bank) means the board is on the bench:
+ * powered from USB and, as USB and the pack are never connected together, without a
+ * pack. A reading that looks like an empty pack is then a pin with nothing on it, or a
+ * bench supply on the divider, and there is nothing to protect. USB is also how the
+ * board gets reflashed, and deep sleep switches the port off. So while a host is
+ * connected, the cut-off is not acted on.
+ *
+ * At boot a host needs a moment: the USB driver assumes "connected" at start-up and
+ * corrects itself within a few ticks, and a host takes a while to enumerate a freshly
+ * powered board. So for the first seconds after power-up this waits for a host to show
+ * up. A timer wake-up from cut-off sleep skips the wait, to keep the periodic re-check
+ * short.
  */
-static void stay_awake_while_usb_host(void)
+static bool usb_host_at_boot(void)
 {
-    /* The USB driver assumes "connected" at start-up and corrects itself within a few
-     * ticks, and a host takes a moment to enumerate a freshly powered board. So for the
-     * first seconds after power-up, wait for a host to show up. A timer wake-up from
-     * cut-off sleep skips the wait, to keep the periodic re-check short. */
     vTaskDelay(pdMS_TO_TICKS(20));
     if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) {
-        while (!usb_host_connected() && esp_timer_get_time() < (int64_t)USB_HOST_WAIT_MS * 1000) {
+        while (!board_usb_host_connected() && esp_timer_get_time() < (int64_t)USB_HOST_WAIT_MS * 1000) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
     }
-    if (usb_host_gone()) {
-        return;
-    }
-
-    board_hold_load_off();
-    ESP_LOGW(TAG, "Cut-off, but a USB host is connected: staying awake so the board can still be flashed");
-    while (!usb_host_gone()) {
-        battery_reading_t r;
-        if (battery_read(&r) == ESP_OK) {
-            if (!r.present || r.pack_mv >= CONFIG_BATT_RECOVER_MV) {
-                ESP_LOGI(TAG, "Pack %lu mV: %s, restarting", (unsigned long)r.pack_mv,
-                         r.present ? "recharged" : "no pack");
-                s_cutoff_latch = 0;
-                esp_restart();
-            }
-            ESP_LOGW(TAG, "Cut-off hold: pack %lu mV, load off. Unplug USB to let the board sleep",
-                     (unsigned long)r.pack_mv);
-        }
-        vTaskDelay(pdMS_TO_TICKS(5000));
-    }
+    return !usb_host_gone();
 }
 
-void battery_enter_cutoff_sleep(void)
+/* Latch the cut-off and deep-sleep until the next re-check; does not return. */
+static __attribute__((noreturn)) void battery_enter_cutoff_sleep(void)
 {
+    if (!usb_host_gone()) {
+        /* A host turned up while the light was being switched off. After the restart the
+         * boot check sees it and skips the cut-off. */
+        ESP_LOGW(TAG, "USB host connected: restarting instead of the cut-off sleep");
+        esp_restart();
+    }
     s_cutoff_latch = LATCH_MAGIC;
-    stay_awake_while_usb_host();
     ESP_LOGW(TAG, "Low-voltage cut-off: deep sleep, re-check in %d min", CONFIG_BATT_CUTOFF_RECHECK_MIN);
     board_prepare_deep_sleep();
     esp_sleep_enable_timer_wakeup((uint64_t)CONFIG_BATT_CUTOFF_RECHECK_MIN * 60ULL * 1000000ULL);
@@ -206,18 +182,20 @@ void battery_boot_check(void)
     if (!r.present) {
         return;
     }
-    if (s_cutoff_latch == LATCH_MAGIC) {
-        if (r.pack_mv >= CONFIG_BATT_RECOVER_MV) {
+    /* Once latched, the pack has to come back above the recovery level. */
+    const bool latched = s_cutoff_latch == LATCH_MAGIC;
+    if (r.pack_mv >= (uint32_t)(latched ? CONFIG_BATT_RECOVER_MV : CONFIG_BATT_CUTOFF_MV)) {
+        if (latched) {
             ESP_LOGI(TAG, "Pack recharged, leaving cut-off");
             s_cutoff_latch = 0;
-            return;
         }
-        battery_enter_cutoff_sleep();
+        return;
     }
-    if (r.pack_mv < CONFIG_BATT_CUTOFF_MV) {
-        ESP_LOGW(TAG, "Pack below cut-off at boot");
-        battery_enter_cutoff_sleep();
+    if (usb_host_at_boot()) {
+        ESP_LOGW(TAG, "Pack below cut-off, but a USB host is connected: cut-off skipped");
+        return;
     }
+    battery_enter_cutoff_sleep();
 }
 
 static void monitor_task(void *arg)
@@ -227,26 +205,22 @@ static void monitor_task(void *arg)
     for (;;) {
         battery_reading_t r;
         if (battery_read(&r) == ESP_OK) {
+            /* Not acted on while a USB host is connected: see usb_host_at_boot(). */
+            const bool low = r.present && r.pack_mv < CONFIG_BATT_CUTOFF_MV;
+            const bool usb = !usb_host_gone();
             ESP_LOGI(TAG, "Pack %lu mV (%u%%)%s", (unsigned long)r.pack_mv, r.percent,
-                     usb_host_connected() ? ", USB host connected" : "");
-            if (s_report_cb) {
-                s_report_cb(&r);
-            }
-            if (r.present && r.pack_mv < CONFIG_BATT_CUTOFF_MV) {
-                below++;
+                     !usb ? "" : low ? ", below cut-off, ignored: USB host connected" : ", USB host connected");
+            s_report_cb(&r);
+            below = low && !usb ? below + 1 : 0;
+            if (below) {
                 ESP_LOGW(TAG, "Below cut-off (%d/%d)", below, CONFIG_BATT_CUTOFF_COUNT);
-            } else {
-                below = 0;
             }
             if (below >= CONFIG_BATT_CUTOFF_COUNT) {
-                if (s_cutoff_cb) {
-                    s_cutoff_cb(&r);
-                }
+                s_cutoff_cb(&r);
                 battery_enter_cutoff_sleep();
             }
         }
-        const bool lit = s_is_light_on && s_is_light_on();
-        vTaskDelay(pdMS_TO_TICKS((lit ? CONFIG_BATT_INTERVAL_ON_S : CONFIG_BATT_INTERVAL_OFF_S) * 1000U));
+        vTaskDelay(pdMS_TO_TICKS((s_is_light_on() ? CONFIG_BATT_INTERVAL_ON_S : CONFIG_BATT_INTERVAL_OFF_S) * 1000U));
     }
 }
 

@@ -7,18 +7,21 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
 #include "driver/usb_serial_jtag.h"
+#endif
+#if CONFIG_PM_ENABLE
 #include "esp_pm.h"
+#endif
+
+#if !CONFIG_IDF_TARGET_ESP32C6
+#error "This firmware is for the Seeed XIAO ESP32-C6: idf.py set-target esp32c6"
 #endif
 
 static const char *TAG = "board";
 
 void board_init(void)
 {
-#if !CONFIG_BOARD_XIAO_C6_RF_SWITCH
-    ESP_LOGI(TAG, "No RF switch on this board");
-#else
     /* Undo holds left from a previous deep sleep before reconfiguring. */
     gpio_hold_dis(BOARD_GPIO_RF_SWITCH_EN);
     gpio_hold_dis(BOARD_GPIO_RF_ANT_SELECT);
@@ -41,6 +44,14 @@ void board_init(void)
     gpio_hold_en(BOARD_GPIO_RF_SWITCH_EN);
     gpio_hold_en(BOARD_GPIO_RF_ANT_SELECT);
     ESP_LOGI(TAG, "Onboard ceramic antenna selected");
+}
+
+bool board_usb_host_connected(void)
+{
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+    return usb_serial_jtag_is_connected();
+#else
+    return false;
 #endif
 }
 
@@ -74,18 +85,6 @@ bool board_boot_button_held(uint32_t window_ms, uint32_t hold_ms)
     return false;
 }
 
-void board_hold_load_off(void)
-{
-    /* BEC switch and PWM gate low, and held there until dimmer_gpio_safe() releases the
-     * hold at the next boot. The default pins are LP pads on both chips (C6: GPIO0-7,
-     * H2: GPIO7-14), so the hold survives deep sleep; the external pull-downs keep the
-     * MOSFETs off even without it. */
-    gpio_set_level(CONFIG_DIMMER_GPIO_BEC, 0);
-    gpio_set_level(CONFIG_DIMMER_GPIO_PWM, 0);
-    gpio_hold_en(CONFIG_DIMMER_GPIO_BEC);
-    gpio_hold_en(CONFIG_DIMMER_GPIO_PWM);
-}
-
 #if CONFIG_PM_ENABLE && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
 
 /*
@@ -107,7 +106,7 @@ static uint8_t              s_usb_guard_hits;
 
 static void usb_guard_sample(void *arg)
 {
-    if (usb_serial_jtag_is_connected()) {
+    if (board_usb_host_connected()) {
         s_usb_guard_hits++;
     }
     if (++s_usb_guard_samples < USB_GUARD_SAMPLES) {
@@ -144,13 +143,18 @@ void board_usb_guard_start(void)
 
 void board_prepare_deep_sleep(void)
 {
-    board_hold_load_off();
+    /* BEC switch and PWM gate low, and held there until dimmer_gpio_safe() releases the
+     * hold at the next boot. The default pins are LP pads (GPIO0 to 7 on the ESP32-C6), so
+     * the hold survives deep sleep; the external pull-downs keep the MOSFETs off even
+     * without it. */
+    gpio_set_level(CONFIG_DIMMER_GPIO_BEC, 0);
+    gpio_set_level(CONFIG_DIMMER_GPIO_PWM, 0);
+    gpio_hold_en(CONFIG_DIMMER_GPIO_BEC);
+    gpio_hold_en(CONFIG_DIMMER_GPIO_PWM);
 
-#if CONFIG_BOARD_XIAO_C6_RF_SWITCH
     /* Release the RF switch; the radio is off in deep sleep anyway. */
     gpio_hold_dis(BOARD_GPIO_RF_SWITCH_EN);
     gpio_hold_dis(BOARD_GPIO_RF_ANT_SELECT);
     gpio_set_direction(BOARD_GPIO_RF_SWITCH_EN, GPIO_MODE_INPUT);
     gpio_set_direction(BOARD_GPIO_RF_ANT_SELECT, GPIO_MODE_INPUT);
-#endif
 }

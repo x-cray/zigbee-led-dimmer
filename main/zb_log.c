@@ -18,27 +18,11 @@ static const char *TAG = "zb_stack";
 
 void ezb_plat_log(ezb_log_level_t log_level, const char *format, ...)
 {
-    esp_log_level_t level;
-    switch (log_level) {
-    case EZB_LOG_LEVEL_ERROR:
-        level = ESP_LOG_ERROR;
-        break;
-    case EZB_LOG_LEVEL_WARN:
-        level = ESP_LOG_WARN;
-        break;
-    case EZB_LOG_LEVEL_INFO:
-        level = ESP_LOG_INFO;
-        break;
-    case EZB_LOG_LEVEL_DEBUG:
-        level = ESP_LOG_DEBUG;
-        break;
-    case EZB_LOG_LEVEL_VERBOSE:
-        level = ESP_LOG_VERBOSE;
-        break;
-    default:
-        return;
-    }
-    if (level > esp_log_level_get(TAG)) {
+    /* The library numbers its levels like the ESP log does: 1 for errors up to 5 for verbose. */
+    _Static_assert(EZB_LOG_LEVEL_ERROR == (int)ESP_LOG_ERROR && EZB_LOG_LEVEL_VERBOSE == (int)ESP_LOG_VERBOSE,
+                   "the library's log levels no longer match the ESP log's");
+    const esp_log_level_t level = (esp_log_level_t)log_level;
+    if (level < ESP_LOG_ERROR || level > ESP_LOG_VERBOSE || level > esp_log_level_get(TAG)) {
         return;
     }
 

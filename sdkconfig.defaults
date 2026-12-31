@@ -1,7 +1,7 @@
-# Common to both boards. Pick the chip with: idf.py set-target esp32c6   (or esp32h2)
-# Target-specific extras live in sdkconfig.defaults.<target>.
+# For the Seeed XIAO ESP32-C6, the only board this firmware supports.
+CONFIG_IDF_TARGET="esp32c6"
 
-# XIAO ESP32-C6 and ESP32-H2 SuperMini both have 4 MB flash
+# The XIAO ESP32-C6 has 4 MB flash
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # Partition table
@@ -19,6 +19,7 @@ CONFIG_PM_POWER_DOWN_PERIPHERAL_IN_LIGHT_SLEEP=y
 CONFIG_IEEE802154_SLEEP_ENABLE=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_ESP_SLEEP_POWER_DOWN_FLASH=y
+CONFIG_ESP_PHY_MAC_BB_PD=y
 
 # Keep the board reachable over USB, so it can always be reflashed without the BOOT button.
 # The USB serial port stops working in light sleep: stay awake while a USB host (a computer,

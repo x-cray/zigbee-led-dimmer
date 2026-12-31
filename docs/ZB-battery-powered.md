@@ -31,7 +31,7 @@ Nothing has run on hardware yet, so the reasons below are calculation, not measu
 | Q1 and Q2 switch the pack to the BEC                                                                        | The mBEC12S draws up to 5 mA with no load (Matek's figure): 120 mW at 24 V, about forty times the rest of the standby draw. Left on, it would cost up to a third of the runtime at 1 h/day. With the switch, only the sleeping MCU, the buck and the divider draw from the pack while the light is off |
 | U2 is a **Pololu D24V7F3**                                                                                  | Under 10 µA with no load over most of its input range. A regulator that idles at 1 mA would be the biggest standby load                                                                                                                                                                                |
 | **F1 is a 2 A axial PCB fuse** (Littelfuse, 125 V), soldered in, and not a glass fuse                       | A shorted 6S pack can deliver well over 100 A. Littelfuse's Pico II 251 type breaks 300 A at its rated DC voltage. Glass 5x20 fuses are specified to break about 35 A at 250 V AC and carry no DC rating                                                                                               |
-| **JP1**, a jumper between the buck output and the 3V3 pin                                                   | With JP1 open, USB logging is safe while the pack powers the BEC and strip. It is also the place to measure the MCU current on its own                                                                                                                                                                 |
+| **JP1**, a jumper between the buck output and the 3V3 pin                                                   | With JP1 open, USB logging is safe while the pack powers the BEC and strip, for short sessions: the cut-off is off while a computer is connected. It is also the place to measure the MCU current on its own                                                                                                                                                                 |
 | **C2 = 100 µF / 63 V** and **D1, a 30 V 1 W zener**, both across the buck input                             | Plug-in ringing can approach the D24V7F3's 36 V limit. The electrolytic damps it and the zener clamps what is left                                                                                                                                                                                     |
 | **R1, R2 = 47 kΩ**                                                                                          | The 2N7000 is only guaranteed to conduct 1 mA with up to 3.0 V on its gate. At 47 kΩ Q2 sinks 0.27 mA on a full pack                                                                                                                                                                                   |
 | **C3 = 100 nF** across R1 (Q1 gate to source), optional                                                     | Stops Q1 turning on briefly when the pack is plugged in, and gives the BEC a 2 ms soft start                                                                                                                                                                                                           |
@@ -40,6 +40,7 @@ Nothing has run on hardware yet, so the reasons below are calculation, not measu
 | Q3 is an **IRLZ44N**                                                                                        | Logic-level TO-220 part that is stocked in the Netherlands. Bring-up step 5 checks it at 3.3 V gate drive                                                                                                                                                                                              |
 | Battery divider 1 MΩ / 100 kΩ with **100 nF parallel** to the 100 kΩ                                        | 23 µA from a full pack and 2.29 V at the ADC pin. The capacitor gives the ADC a steady source to sample                                                                                                                                                                                                |
 | The cut-off latches, deep-sleeps the MCU and re-checks hourly                                               | Switching off only the BEC would leave the electronics draining a pack that is already empty                                                                                                                                                                                                           |
+| The cut-off is skipped while a computer is connected over USB                                               | Deep sleep switches the USB port off, and the board has to stay flashable without the BOOT button. USB is only connected for short debugging sessions, and only then is the pack unprotected |
 | Cut-off at **19.5 V** (3.25 V/cell) and **no BMS**                                                          | The pack reading cannot see one weak cell, so the cut-off leaves a margin for cell mismatch. The pack is balance-charged every time. A BMS would add its own standby draw (section 10)                                                                                                                 |
 
 ---
@@ -50,7 +51,7 @@ Nothing has run on hardware yet, so the reasons below are calculation, not measu
 - **Dimming:** a logic-level N-MOSFET (`IRLZ44N`) switches the strip's negative lead with 14-bit PWM at ~4.9 kHz. Brightness follows a CIE 1931 lightness curve. Every change fades, and Home Assistant transition times are honoured.
 - **Sleepy Zigbee end device:** with the light off, the MCU light-sleeps with the radio off and polls its parent every 3 s, so commands arrive within ~3 s. With the light on it polls every 250 ms and does not sleep. The ESP32 then uses ~0.1 W, about 2 % of the strip.
 - **Battery telemetry:** a `1 MΩ / 100 kΩ` divider feeds the ADC. Voltage and percentage are reported through the standard Power Configuration cluster (0.2 V or 2 % change, or every 30 min).
-- **Low-voltage cut-off:** three consecutive readings below **19.5 V** (3.25 V/cell, set for a pack without a BMS) switch the light off (2 s fade-out, HA gets "off" and 0 %). The MCU then deep-sleeps and wakes hourly. It only resumes once the pack reads **≥ 21.0 V** (i.e. after charging) or the pack has been unplugged.
+- **Low-voltage cut-off:** three consecutive readings below **19.5 V** (3.25 V/cell, set for a pack without a BMS) switch the light off (2 s fade-out, HA gets "off" and 0 %). The MCU then deep-sleeps and wakes hourly. It only resumes once the pack reads **≥ 21.0 V** (i.e. after charging) or the pack has been unplugged. While a computer is connected over USB the cut-off is not acted on: deep sleep would switch off the USB port, which is how the board is flashed.
 
 ---
 
@@ -61,7 +62,6 @@ Nothing has run on hardware yet, so the reasons below are calculation, not measu
 | Ref       | Fit first                                                                    |       Qty       | Spare values, same order                                                                                                                                                                                   | Source         | Price each | Stock at check     |
 | :-------- | :--------------------------------------------------------------------------- | :-------------: | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------- | :--------- | :----------------- |
 | U1        | **Seeed XIAO ESP32-C6**                                                      |        2        |                                                                                                                                                                                                            | Kamami         | zł31.92    | 381                |
-| U1 (alt.) | **ESP32-H2 SuperMini**                                                       |                 | Not ordered                                                                                                                                                                                                | Tinytronics    | €6.25      | in stock on 25 Dec |
 | U2        | **Pololu D24V7F3** 3.3 V 600 mA buck, 4 to 36 V in                           |        2        | Pololu D45V5F3 (65 V in, idles at up to 0.2 mA) at Vanallesenmeer, €7.95, 1 in stock. Hi-Link HLK-K7803-500R3 (36 V in, idles at 0.2 mA typical and 1.5 mA maximum) at Tinytronics, €3.00. Neither ordered | Kamami         | zł18.41    | 5                  |
 | Q1        | **IRF9540N** P-MOSFET, TO-220 (listed as IRF9540)                            |        2        | FQP27P06 ×2, €1.25                                                                                                                                                                                         | Vanallesenmeer | €1.85      | 10                 |
 | Q2        | **2N7000** N-MOSFET, TO-92                                                   |        5        | BC547 ×5, €0.07 (needs a 22 kΩ base resistor)                                                                                                                                                              | Vanallesenmeer | €0.14      | 405                |
@@ -85,7 +85,7 @@ Nothing has run on hardware yet, so the reasons below are calculation, not measu
 |           | XT60 male connector, pin headers, screw terminals, hook-up wire, heat shrink |                 |                                                                                                                                                                                                            | (at home)      |            |                    |
 | U3        | Mateksys mBEC12S, set to 12 V                                                |        1        |                                                                                                                                                                                                            | (existing)     |            |                    |
 
-_Prices and stock were read live from the shops' pages on 24 Dec 2026, except the ESP32-H2 SuperMini and the 3 A fuse (25 Dec). The shop lists Q1 as IRF9540 (0.2 Ω); the N version is 0.117 Ω and either works here. The fuse listing does not name the Littelfuse series. The photo and the values on offer (62 mA to 4 A, all 125 V) match the Pico II 251 type, which breaks 300 A DC, but check the datasheet attached to the product page. The exact values in the resistor kit were not checked._
+_Prices and stock were read live from the shops' pages on 24 Dec 2026, except the 3 A fuse (25 Dec). The shop lists Q1 as IRF9540 (0.2 Ω); the N version is 0.117 Ω and either works here. The fuse listing does not name the Littelfuse series. The photo and the values on offer (62 mA to 4 A, all 125 V) match the Pico II 251 type, which breaks 300 A DC, but check the datasheet attached to the product page. The exact values in the resistor kit were not checked._
 
 **Order plan:** two orders. No shop that sells to private buyers in the Netherlands stocks the Pololu regulator, a Zigbee-capable board and loose through-hole MOSFETs together.
 
@@ -94,12 +94,9 @@ _Prices and stock were read live from the shops' pages on 24 Dec 2026, except th
 
 Shops that fell away on 24 Dec 2026: Botland (business accounts with a VAT ID only), Kiwi (XIAO ESP32-C6 out of stock, no regulator), Vanallesenmeer for the regulator (listed at €4.95, none in stock), TME, DigiKey and Mouser (no D24V7F3).
 
-Tinytronics, checked 25 Dec 2026, cannot be the single shop either: the XIAO ESP32-C6 (€8.25) is on a 2 to 4 week back order, it sells no Pololu regulator and no IRF9540, and its zener set is out of stock. In stock there: the ESP32-H2 SuperMini (€6.25), IRLZ44N (€2.00), IRLZ34N (€1.50), 2N7000 (€0.50), the IRF4905 P-MOSFET (€1.50, usable as Q1) and the Hi-Link regulator above. With the Hi-Link in place of the Pololu the standby draw more than doubles at its typical figure, which costs about 2 % of runtime at 1 h/day, and it could cost about 14 % at its maximum figure.
+Tinytronics, checked 25 Dec 2026, cannot be the single shop either: the XIAO ESP32-C6 (€8.25) is on a 2 to 4 week back order, it sells no Pololu regulator and no IRF9540, and its zener set is out of stock. In stock there: IRLZ44N (€2.00), IRLZ34N (€1.50), 2N7000 (€0.50), the IRF4905 P-MOSFET (€1.50, usable as Q1) and the Hi-Link regulator above. With the Hi-Link in place of the Pololu the standby draw more than doubles at its typical figure, which costs about 2 % of runtime at 1 h/day, and it could cost about 14 % at its maximum figure.
 
-**Choosing the board:**
-
-- **XIAO ESP32-C6:** known-good low-power board (no USB-UART bridge, ~15 µA deep sleep). It has an antenna RF switch that the firmware sets up.
-- **ESP32-H2 SuperMini:** the H2 is 802.15.4-only and generally lower power and more reliable for Zigbee. It's a generic board, though: it has a WS2812 LED on GPIO8 that can draw around half a milliamp even when dark, and possibly a power LED. Measure the sleep current and remove the LEDs if needed.
+**The board:** the XIAO ESP32-C6 is a known-good low-power board (no USB-UART bridge, ~15 µA deep sleep). It has an antenna RF switch that the firmware sets up.
 
 ---
 
@@ -146,18 +143,18 @@ Tinytronics, checked 25 Dec 2026, cannot be the single shop either: the XIAO ESP
 
 ### 5.3 MCU pins
 
-| Signal            | XIAO ESP32-C6 | ESP32-H2 SuperMini |
-| ----------------- | ------------- | ------------------ |
-| MCU ADC (divider) | D0 / GPIO0    | GPIO1              |
-| MCU BEC_EN        | D1 / GPIO1    | GPIO10             |
-| MCU PWM           | D2 / GPIO2    | GPIO11             |
-| MCU 3V3 pin       | 3V3           | 3V3                |
-| GND               | GND           | GND                |
+| Signal            | XIAO ESP32-C6 |
+| ----------------- | ------------- |
+| MCU ADC (divider) | D0 / GPIO0    |
+| MCU BEC_EN        | D1 / GPIO1    |
+| MCU PWM           | D2 / GPIO2    |
+| MCU 3V3 pin       | 3V3           |
+| GND               | GND           |
 
 ### 5.4 Connection notes
 
 1. **One ground:** BAT−, buck GND, BEC GND, Q2 and Q3 sources, R3, R5, R7, C1, C2, C4, C5, the anode of D1 and the MCU GND are all one net. Return R5 and C1 to the MCU GND pin, away from the strip current path, so the battery reading does not move when the light is on.
-2. **3.3 V input:** feed the buck output through **JP1** into the board's **3V3** pin (never 5V or BAT). With JP1 closed, **never connect USB while the pack is connected**: the board's own regulator and the buck would both drive 3V3. With JP1 open that conflict is gone, so USB can power the MCU for flashing and serial logging while the pack feeds the BEC and strip. Close JP1 only with USB unplugged.
+2. **3.3 V input:** feed the buck output through **JP1** into the board's **3V3** pin (never 5V or BAT). With JP1 closed, **never connect USB while the pack is connected**: the board's own regulator and the buck would both drive 3V3. With JP1 open that conflict is gone, so USB can power the MCU for flashing and serial logging while the pack feeds the BEC and strip. The firmware skips the low-voltage cut-off while a computer is connected, so keep such sessions short and watch the pack voltage in the log. Close JP1 only with USB unplugged.
 3. **Q1 gate:** R1 (pull-up to BAT+) and R2 (series to Q2 drain) form a divider, so V_GS = −BAT/2: −12.6 V on a full pack and −9 V on an empty one. Both are within the IRF9540N's ±20 V and enough to switch it fully on at this current. At 47 kΩ each, Q2 only has to sink 0.27 mA, which leaves a 2N7000 plenty of margin from a 3.3 V gate. C3 (optional, 100 nF across R1) keeps Q1 off while the pack is plugged in and slows switch-on to about 2 ms.
 4. **Boot safety:** R3 keeps Q2 (and so the BEC) off while the MCU boots, resets or sleeps. R7 does the same for Q3.
 5. **C2 and D1** damp and clamp the voltage spike when the pack is plugged in through the XT60. The D24V7F3 is destroyed above 36 V. Fit both within a centimetre or two of the buck's VIN and GND pins. D1's banded end (cathode) goes to BAT+.
@@ -171,7 +168,7 @@ Tinytronics, checked 25 Dec 2026, cannot be the single shop either: the XIAO ESP
 
 ## 6. Firmware
 
-ESP-IDF v5.5.6 + esp-zigbee-lib 2.1.1 project `zigbee_led_dimmer` (see its README). It builds for both `esp32c6` and `esp32h2`.
+ESP-IDF v5.5.6 + esp-zigbee-lib 2.1.1 project `zigbee_led_dimmer` (see its README). It is for the XIAO ESP32-C6 only.
 
 - **Zigbee device:** dimmable light (On/Off + Level) + Power Configuration (battery voltage and %). Basic cluster reports manufacturer `DIY`, model `zb-led-dimmer`, power source _battery_.
 - **Fades:** 10 ms fade loop in perceptual level space. Minimum 300 ms fade on any change, 500 ms for plain on, 800 ms for plain off, longer when HA asks for a transition. All tunable in `menuconfig`.
@@ -212,7 +209,7 @@ Every step needs only a multimeter. `docs/schematic-and-order.html` has a table 
 4. Supply off, close JP1, fit the MCU. Supply at 24 V (limit ~0.5 A), strip disconnected. Pair, then switch the light on: the BEC output reads 12 V and Q1 gate to source reads about half the supply voltage. Switch it off: the BEC input (Q1 drain) drops from the supply voltage to 12 V or less. The BEC output itself only decays slowly, because C4 holds it up, so do not wait for it to reach 0 V.
 5. Connect the strip and raise the limit to 1.5 A. Check the fades and that level 1 is just visible (`DIMMER_MIN_DUTY` first, then R6: see 5.4 note 8). At full brightness, Q1 source to drain should stay under 0.2 V and Q3 drain to source under 0.1 V.
 6. Measure the sleep current with the light off (target ~0.1 to 0.3 mA at 24 V). Open JP1 to see the MCU's share.
-7. Test the cut-off: supply at 19.3 V → light fades out, device sleeps. 20.5 V → stays off. 21.5 V → recovers at the next wake. Use a 5 min re-check interval while testing.
+7. Test the cut-off, without a computer on USB (the cut-off is skipped with one): supply at 19.3 V → light fades out, device sleeps. 20.5 V → stays off. 21.5 V → recovers at the next wake. Use a 5 min re-check interval while testing.
 8. Calibrate the divider. Then connect the pack via F1.
 
 ---

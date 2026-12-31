@@ -15,7 +15,7 @@ typedef void (*dimmer_power_cb_t)(bool powered);
 /* Drive the BEC switch and PWM pins low straight away. Safe to call before anything else. */
 void dimmer_gpio_safe(void);
 
-/* Set up PWM, the brightness curve and the fade task. */
+/* Set up PWM, the brightness curve and the fade task. Call dimmer_gpio_safe() before it. */
 esp_err_t dimmer_init(dimmer_power_cb_t power_cb);
 
 /*

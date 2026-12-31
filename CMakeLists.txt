@@ -1,4 +1,4 @@
-# Battery Zigbee LED dimmer (Seeed XIAO ESP32-C6 or ESP32-H2 SuperMini)
+# Battery Zigbee LED dimmer (Seeed XIAO ESP32-C6)
 # Built against ESP-IDF v5.5.x and esp-zigbee-lib 2.1.x (fetched by the IDF component manager).
 cmake_minimum_required(VERSION 3.16)
 
