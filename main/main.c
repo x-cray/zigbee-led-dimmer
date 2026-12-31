@@ -64,6 +64,9 @@
 #define SCAN_LOG_DELAY_MS   500
 #define SCAN_LOG_DURATION   3 /* 138 ms a channel, the same as the search itself */
 
+/* The library's RSSI for a neighbour it has not yet had a frame from. */
+#define RSSI_NOT_MEASURED 127
+
 static const char *TAG = "zb_dimmer";
 
 /* Owned by the Zigbee task (raw handler and attribute callbacks run there), or
@@ -134,6 +137,30 @@ static void set_on_off_attr(bool on)
                            EZB_ZCL_STD_MANUF_CODE, &value, false);
 }
 
+/* Log how well the parent (the device this one talks through) is heard. The link quality is on
+ * the same scale as the scan listing. Right after a join the library has only the link quality
+ * of the parent's beacon, and RSSI_NOT_MEASURED as the RSSI; each frame the parent then sends
+ * brings a real RSSI, and the link quality becomes that of the last few frames.
+ * Runs in the Zigbee task. */
+static void log_parent_link(void)
+{
+    ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
+    ezb_nwk_neighbor_info_t nbr;
+    for (int i = 0; i < 64 && ezb_nwk_get_next_neighbor(&it, &nbr) == EZB_ERR_NONE; i++) {
+        if (nbr.relationship != EZB_NWK_RELATIONSHIP_PARENT) {
+            continue;
+        }
+        if (nbr.rssi == RSSI_NOT_MEASURED) {
+            ESP_LOGI(TAG, "Parent 0x%04hx: link quality %u from its beacon, RSSI not measured yet", nbr.short_addr,
+                     nbr.lqi);
+        } else {
+            ESP_LOGI(TAG, "Parent 0x%04hx: RSSI %d dBm, link quality %u", nbr.short_addr, nbr.rssi, nbr.lqi);
+        }
+        return;
+    }
+    ESP_LOGW(TAG, "Parent not found in the neighbour table");
+}
+
 /* ------------------------------------------------------------------------- */
 /* Transition tracking                                                        */
 /* ------------------------------------------------------------------------- */
@@ -186,6 +213,7 @@ static bool zcl_raw_frame_handler(const ezb_zcl_raw_frame_t *frame)
     s_pending.t_us     = esp_timer_get_time();
     ESP_LOGI(TAG, "Level command 0x%02x: target %u over %lu ms", hdr->cmd_id, target,
              (unsigned long)s_pending.fade_ms);
+    log_parent_link();
     return false;
 }
 
@@ -243,6 +271,7 @@ static void handle_set_attr(const ezb_zcl_set_attr_value_message_t *msg)
         s_on                = *(const uint8_t *)attr->data.value != 0;
         const uint32_t fade = fade_for_on_off(s_on, now);
         ESP_LOGI(TAG, "On/Off -> %s (fade %lu ms)", s_on ? "on" : "off", (unsigned long)fade);
+        log_parent_link();
         apply_output(fade);
     } else if (msg->info.cluster_id == EZB_ZCL_CLUSTER_ID_LEVEL && attr->id == EZB_ZCL_ATTR_LEVEL_CURRENT_LEVEL_ID) {
         const uint8_t  level = *(const uint8_t *)attr->data.value;
@@ -379,6 +408,7 @@ static void on_joined(void)
     s_on = false;
     set_on_off_attr(false);
     report_attr(EZB_ZCL_CLUSTER_ID_ON_OFF, EZB_ZCL_ATTR_ON_OFF_ON_OFF_ID);
+    log_parent_link();
     ESP_LOGI(TAG, "On network: PAN 0x%04hx, channel %d, short 0x%04hx", ezb_nwk_get_panid(),
              ezb_nwk_get_current_channel(), ezb_nwk_get_short_address());
 }
