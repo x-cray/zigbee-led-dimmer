@@ -469,12 +469,14 @@ static void on_joined(void)
     s_parent_silent_us = 0;
     ezb_nwk_set_keepalive_interval(dimmer_is_powered() ? CONFIG_ZB_POLL_ON_MS : CONFIG_ZB_POLL_OFF_MS);
 
-    /* The stack keeps the level across a reboot; pick it up from there. */
+    /* The stack keeps the level across a reboot; pick it up from there. A level of 0 counts
+     * too: switched on from there the stack reports no level, only "on", and the light then
+     * comes on at its lowest brightness (see apply_output()), as the stack has it. */
     ezb_zcl_attr_desc_t level_desc = ezb_zcl_get_attr_desc(LIGHT_EP, EZB_ZCL_CLUSTER_ID_LEVEL, EZB_ZCL_CLUSTER_SERVER,
                                                            EZB_ZCL_ATTR_LEVEL_CURRENT_LEVEL_ID, EZB_ZCL_STD_MANUF_CODE);
     if (level_desc) {
         uint8_t level = 0;
-        if (ezb_zcl_attr_desc_get_value(level_desc, &level) == EZB_ERR_NONE && level > 0) {
+        if (ezb_zcl_attr_desc_get_value(level_desc, &level) == EZB_ERR_NONE) {
             s_level = level;
         }
     }

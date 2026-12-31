@@ -171,7 +171,7 @@ Tinytronics, checked 25 Dec 2026, cannot be the single shop either: the XIAO ESP
 ESP-IDF v5.5.6 + esp-zigbee-lib 2.1.1 project `zigbee_led_dimmer` (see its README). It is for the XIAO ESP32-C6 only.
 
 - **Zigbee device:** dimmable light (On/Off + Level) + Power Configuration (battery voltage and %). Basic cluster reports manufacturer `DIY`, model `zb-led-dimmer`, power source _battery_.
-- **Fades:** 10 ms fade loop in perceptual level space. Minimum 300 ms fade on any change, 500 ms for plain on, 800 ms for plain off, longer when HA asks for a transition. All tunable in `menuconfig`.
+- **Fades:** 10 ms fade loop in perceptual level space. Minimum 300 ms fade on any change, 500 ms for plain on and plain off, longer when HA asks for a transition. All tunable in `menuconfig`.
 - **Pairing:** a factory-new device joins any open network. Factory reset: press RESET, release, then hold BOOT for 3 s within 2 s.
 - **Calibration:** set `BATT_DIVIDER_RATIO_X10000` once against a multimeter.
 

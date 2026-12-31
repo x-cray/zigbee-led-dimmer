@@ -1,0 +1,19 @@
+# Board test app, for the Seeed XIAO ESP32-C6 only.
+CONFIG_IDF_TARGET="esp32c6"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# The firmware's partition table: the test app goes where the firmware was, and "nvs",
+# which holds the Zigbee pairing, is left alone.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions.csv"
+
+# As in the firmware: a 1 ms tick, which the fades are timed by.
+CONFIG_FREERTOS_HZ=1000
+
+# dimmer.c takes a power management lock while the light is on. Tickless idle stays off
+# and nothing in the test app switches light sleep on, so the USB port stays up.
+CONFIG_PM_ENABLE=y
+CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS=5
+
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

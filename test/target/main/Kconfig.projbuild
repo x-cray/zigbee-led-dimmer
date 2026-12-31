@@ -1,0 +1,2 @@
+# The firmware's own settings (pins, PWM, fades, battery), so that the tests run with them.
+rsource "../../../main/Kconfig.projbuild"

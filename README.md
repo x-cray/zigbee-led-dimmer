@@ -91,7 +91,7 @@ Watch the log (`idf.py -p PORT monitor`) while permit-join is open.
 
 - **ZHA** picks up the light and the battery from the standard clusters.
 - **Zigbee2MQTT** doesn't know this model, so it treats it as an unsupported device and builds a definition from its clusters. If the light or battery entity is missing, a small external converter is needed (ask me).
-- Fades: set `transition` on the light (Z2M device option or per call in HA). Without a transition the firmware still fades every change over at least `DIMMER_MIN_FADE_MS` (300 ms), and over 500 ms for plain on and 800 ms for plain off.
+- Fades: set `transition` on the light (Z2M device option or per call in HA). Without a transition the firmware still fades every change over at least `DIMMER_MIN_FADE_MS` (300 ms), and over 500 ms for plain on and plain off.
 - Commands sent while the light is off take up to one poll interval (default 3 s) to arrive. While the light is on, the device polls every 250 ms.
 
 ## Configuration (`idf.py menuconfig`)
@@ -101,7 +101,7 @@ Watch the log (`idf.py -p PORT monitor`) while permit-join is open.
 | Dimmer: light output | `DIMMER_MIN_DUTY` | 16 / 16383 | Raise until level 1 is just visible |
 | | `DIMMER_MAX_DUTY` | 16383 | Lower to cap maximum strip power |
 | | `DIMMER_MIN_FADE_MS` | 300 | Fade applied even to "instant" changes (0 = off) |
-| | `DIMMER_ON_FADE_MS` / `DIMMER_OFF_FADE_MS` | 500 / 800 | Fades for plain On/Off |
+| | `DIMMER_ON_FADE_MS` / `DIMMER_OFF_FADE_MS` | 500 / 500 | Fades for plain On/Off |
 | | `DIMMER_PWM_FREQ_HZ` | 4880 | 14-bit PWM. 4880 is also the highest value the timer can do |
 | Dimmer: battery | `BATT_CUTOFF_MV` | 19500 | 3.25 V/cell, for a balance-charged pack without a BMS. 18600 (3.1 V/cell) only behind a BMS with a per-cell cut-off |
 | | `BATT_RECOVER_MV` | 21000 | Cut-off stays latched until the pack reads this |
@@ -148,6 +148,55 @@ Use a current-limited bench supply at 24 V (limit ~0.5 A) in place of the pack.
 5. **Cut-off:** do this without a computer on USB, because the cut-off is skipped with one; watch the strip and Home Assistant instead of the log. Set `BATT_CUTOFF_RECHECK_MIN` to 5 for testing. Lower the supply to 19.3 V: the light fades out within ~30 s (lit) or ~3 min (off) and the device sleeps. Raise to 20.5 V: it stays off. Raise to 21.5 V: it recovers at the next wake. Set the option back afterwards.
 6. **Calibrate** the divider (above).
 
+## Tests
+
+There are two sets, both written with Unity, the test framework that comes with ESP-IDF.
+
+### On the computer
+
+```bash
+make -C test/host
+```
+
+This builds the firmware's own source files (`main/*.c`, unchanged) for the computer, against stand-ins for ESP-IDF and for the Zigbee library, and runs 118 tests in under a second. It needs a C compiler and `make`, ESP-IDF for its copy of Unity (`IDF_PATH`, by default `~/esp/esp-idf`), and the Zigbee library's headers, which the first `idf.py build` or `idf.py reconfigure` fetches into `managed_components/`.
+
+```bash
+make -C test/host ARGS="cut-off"
+```
+
+runs only the tests with that word in their name, tags or file. `ARGS=-l` lists the tests, and `ARGS="-v network"` also prints the firmware's log of each test. A test that fails prints that log by itself.
+
+What they cover:
+
+- **The light** (`test_app_light.c`, `test/cases/test_dimmer.c`, `test_dimmer_host.c`): what the PWM output does for on, off, a brightness with and without a transition time, Step and Stop, and commands that follow each other closely. The light never goes brighter than its target on the way, comes up from dark when switched on with a brightness, and ends in the state Home Assistant shows. The BEC is switched before the fade and after it, and the brightness follows the CIE curve.
+- **The network** (`test_app_network.c`): the first join, the rejoin after a reset, the growing waits between tries, the list of devices in range, leaving and being told to rejoin, the poll interval, a parent that stops answering for a while, and a parent that is gone for 64 minutes.
+- **The battery** (`test_battery.c`, `test_app_power.c`): reading and state of charge, when the reports go out, the cut-off with its three readings, its latch and its recovery level, and everything that is different with a USB host connected.
+- **Staying reachable over USB** (`test_board.c`, `test_app_power.c`): no light sleep and no deep sleep with a computer connected, from power-up on.
+
+How it works: the chip is replaced by a model with a clock of its own, which jumps to the next moment at which something happens, so 64 minutes without a parent take a few milliseconds. The firmware's tasks and timers run as on the chip, one at a time. Every test starts from a reset, in a process of its own.
+
+What they cannot show: anything about the real pins, the radio or the analogue side, and whether the Zigbee library behaves as its stand-in does. Three parts of that stand-in were read from the library's compiled code and checked against logs of the board: how a level command is carried out, the link quality needed to join, and what the firmware hears of a parent that stops answering. The rest is a guess at timing. `test/host/mock/mock_zigbee.h` says which is which.
+
+### On the board
+
+```bash
+idf.py -C test/target -p PORT flash monitor
+```
+
+This puts a test app on the board in place of the firmware: the dimmer, battery and board code with ESP-IDF's Unity test runner, and no Zigbee. The pairing is kept, because it lives in another partition. After every reset the app runs 14 tests, which takes about 15 s: the dimmer tests from `test/cases`, the same ones the computer runs, and a few for the hardware (the PWM timer takes its settings, the pin carries the duty that was set, the ADC reads, a USB host is seen). Each test prints a line ending in `PASS` or `FAIL`, then comes a summary such as `14 Tests 0 Failures 0 Ignored`, and `Board tests done` every 30 s after that.
+
+- With a pack, BEC and strip connected, the strip lights up while the tests run.
+- The test app has no low-voltage cut-off. Do not leave it running on a pack.
+- It never sleeps, so the USB port stays up and the firmware can be flashed back at any time.
+
+To get the dimmer back, flash the firmware from the top folder:
+
+```bash
+idf.py -p PORT flash monitor
+```
+
+All 14 tests passed on a bare board on 31 Dec 2026. They have not been run with the pack, BEC and strip connected.
+
 ## Files
 
 | File | Contents |
@@ -159,3 +208,6 @@ Use a current-limited bench supply at 24 V (limit ~0.5 A) in place of the pack.
 | `main/zb_log.c` | Passes the Zigbee library's warnings and messages to the log (tag `zb_stack`) |
 | `main/Kconfig.projbuild` | All tunables |
 | `sdkconfig.defaults` | Light sleep and Zigbee settings |
+| `test/host/` | Tests that run on the computer: the stand-ins (`mock/`), the runner, and the test files |
+| `test/cases/` | Tests that run on the computer and on the board |
+| `test/target/` | The test app for the board |

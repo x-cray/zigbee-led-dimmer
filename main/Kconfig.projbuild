@@ -68,7 +68,7 @@ menu "Dimmer: light output"
 
     config DIMMER_OFF_FADE_MS
         int "Fade when switched off without a transition time (ms)"
-        default 800
+        default 500
         range 0 10000
 
 endmenu
