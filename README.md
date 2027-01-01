@@ -113,8 +113,8 @@ Watch the log (`idf.py -p PORT monitor`) while permit-join is open.
 
 ## Calibrate the battery reading
 
-1. Measure the pack with a multimeter and note what the device reports (log line `Pack ... mV`, or the voltage in HA).
-2. New ratio = `110000 × multimeter ÷ reported`. Enter it as `BATT_DIVIDER_RATIO_X10000`, rebuild and flash.
+1. Measure the pack, or the bench supply standing in for it, with a meter you trust, and note what the device reports (log line `Pack ... mV`, or the voltage in HA).
+2. New ratio = `110000 × measured ÷ reported`. Enter it as `BATT_DIVIDER_RATIO_X10000`, rebuild and flash.
 
 With 1 % resistors this takes the error from up to ±0.5 V down to the ADC's own noise. 16 samples are averaged per reading.
 
@@ -139,14 +139,7 @@ With 1 % resistors this takes the error from up to ±0.5 V down to the ADC's own
 
 ## Verify on the bench (before connecting the pack and strip)
 
-Use a current-limited bench supply at 24 V (limit ~0.5 A) in place of the pack.
-
-1. **Wiring check, unpowered:** no continuity between BAT+ and GND. The ADC pin must sit at BAT+ ÷ 11 once powered.
-2. **Power up with the strip disconnected:** the device joins. Turn the light on: the BEC output shows 12 V. Turn it off: the BEC input (Q1 drain) drops from the supply voltage to 12 V or less. The output itself decays slowly, because the capacitor across it holds it up.
-3. **Strip connected:** check fades at a few transition times, and that level 1 is just visible (adjust `DIMMER_MIN_DUTY`).
-4. **Sleep current:** with the light off and USB unplugged (a USB host keeps the firmware awake), measure the supply current after ~30 s. Expect roughly 0.1 to 0.3 mA at 24 V with the D24V7F3. If it's much higher, look for board LEDs or a different regulator.
-5. **Cut-off:** do this without a computer on USB, because the cut-off is skipped with one; watch the strip and Home Assistant instead of the log. Set `BATT_CUTOFF_RECHECK_MIN` to 5 for testing. Lower the supply to 19.3 V: the light fades out within ~30 s (lit) or ~3 min (off) and the device sleeps. Raise to 20.5 V: it stays off. Raise to 21.5 V: it recovers at the next wake. Set the option back afterwards.
-6. **Calibrate** the divider (above).
+The first power-up is from a current-limited bench supply in place of the pack, never from the pack. `kicad/README.md` has the steps under "Bring-up": the first boot on USB, the calibration above, the BEC switch, the strip, the sleep current, the cut-off test and the move to the pack, each with the values to expect.
 
 ## Tests
 
@@ -199,7 +192,7 @@ All 14 tests passed on a bare board on 31 Dec 2026. They have not been run with 
 
 ## Perfboard layout
 
-`kicad/` holds the layout of the circuit on the 5 x 7 cm perfboard, as a KiCad 10 project. The KiCad files are the source: the layout is changed in KiCad. It is a draft: KiCad's checks pass, but the board is not built. `kicad/README.md` says how to read it, how to run the checks, what to check before soldering and how to change it.
+`kicad/` holds the layout of the circuit on the 5 x 7 cm perfboard, as a KiCad 10 project. The KiCad files are the source: the layout is changed in KiCad. It is a draft: KiCad's checks pass, but the board is not built. `kicad/README.md` says how to read it, how to run the checks, what to check before soldering, the order to solder it in, how to bring the built board up and how to change it.
 
 ## Files
 

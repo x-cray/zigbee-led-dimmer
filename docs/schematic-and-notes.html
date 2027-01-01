@@ -434,20 +434,14 @@ footer{margin-top:56px;padding-top:14px;border-top:1px solid var(--rule);font-si
 <tr><td class="ref">R6</td><td>Zigbee commands land just as well with the light on</td><td>Slow or lost commands only while lit</td><td>R6 at 220 Ω, and keep the strip leads away from the antenna end of the board.</td></tr>
 <tr><td class="ref">C5</td><td>On pack power the device stays joined all day</td><td>It drops off and rejoins, or the next USB log shows a brownout reset</td><td>Add a spare 220 µF beside C5 and shorten the 3V3 wiring.</td></tr>
 <tr><td class="ref">D1</td><td>Standby current from 24 V with the light off, on the mA range: 0.1 to 0.3 mA</td><td>Clearly higher</td><td>Open JP1 to see the MCU's share. Then lift D1 and try the 33 V zener.</td></tr>
-<tr><td class="ref">C1</td><td>Reported voltage within about 1 % of the multimeter after calibration</td><td>Offset, or the reading jitters</td><td>Offset is firmware: <code>BATT_DIVIDER_RATIO_X10000</code> = 110000 × meter ÷ reported. For jitter, solder the spare 100 nF capacitors in parallel with C1.</td></tr>
+<tr><td class="ref">C1</td><td>Reported voltage within about 1 % of the reference after calibration</td><td>Offset, or the reading jitters</td><td>Offset is firmware: <code>BATT_DIVIDER_RATIO_X10000</code> = 110000 × reference ÷ reported, with the bench supply's display as the reference. For jitter, solder the spare 100 nF capacitors in parallel with C1.</td></tr>
 <tr><td class="ref">F1</td><td>Never opens in normal use</td><td>Opens when the light switches on</td><td>Fit C3 if you left it out. If it still opens, fit the 3 A fuse of the same type. Never a glass fuse: it cannot break the pack's short-circuit current.</td></tr>
 </tbody>
 </table>
 </div>
 
 <h3>First power-up</h3>
-<ol>
-<li>Flash the XIAO over USB before it goes on the board, or with JP1 open.</li>
-<li>Before the XIAO is soldered in: bench supply at 20 V, limit 50 mA, JP1 open. The current should read close to zero. Measure U2 VOUT.</li>
-<li>Supply off. Solder the XIAO in on its pin headers (there is no socket, so it stays on the board), then close JP1. Limit 150 mA. The board should boot, join and settle to its sleep current.</li>
-<li>Connect the BEC and the strip, raise the limit to 1.5 A, switch on from Home Assistant and work down the table above.</li>
-<li>Move to the pack only after that, with F1 fitted.</li>
-</ol>
+<p>The steps themselves, from the first power check to the pack, are in <code>kicad/README.md</code> under "Soldering order" and "Bring-up". The table above holds the same remedies, by part.</p>
 
 <footer>
 <p>Sources: <code>docs/ZB-battery-powered.md</code>, <code>README.md</code> and <code>main/</code> in the project folder; Pololu product pages for U2; the Mateksys product page for the mBEC12S; the Littelfuse Pico II 251 datasheet for F1.</p>

@@ -37,7 +37,7 @@ Nothing has run on hardware yet, so the reasons below are calculation, not measu
 | **C3 = 100 nF** across R1 (Q1 gate to source), optional                                                     | Stops Q1 turning on briefly when the pack is plugged in, and gives the BEC a 2 ms soft start                                                                                                                                                                                                           |
 | **C4 = 1000 µF / 16 V** across the BEC output (already fitted), **C5 = 220 µF** on 3V3                      | C4 cuts ripple and audible whine at 4.9 kHz PWM. C5 holds 3V3 up when the radio wakes                                                                                                                                                                                                                  |
 | **R6 = 100 Ω to start**, tuned on the bench together with `DIMMER_MIN_DUTY`                                 | The IRLZ44N gate takes about 0.25 µs to reach its threshold, longer than the 0.2 µs minimum pulse, so the lowest levels stay dark until one of the two is adjusted                                                                                                                                     |
-| Q3 is an **IRLZ44N**                                                                                        | A common logic-level TO-220 part. Bring-up step 5 checks it at 3.3 V gate drive                                                                                                                                                                                                                        |
+| Q3 is an **IRLZ44N**                                                                                        | A common logic-level TO-220 part. The bring-up checks it at 3.3 V gate drive                                                                                                                                                                                                                        |
 | Battery divider 1 MΩ / 100 kΩ with **100 nF parallel** to the 100 kΩ                                        | 23 µA from a full pack and 2.29 V at the ADC pin. The capacitor gives the ADC a steady source to sample                                                                                                                                                                                                |
 | The cut-off latches, deep-sleeps the MCU and re-checks hourly                                               | Switching off only the BEC would leave the electronics draining a pack that is already empty                                                                                                                                                                                                           |
 | The cut-off is skipped while a computer is connected over USB                                               | Deep sleep switches the USB port off, and the board has to stay flashable without the BOOT button. USB is only connected for short debugging sessions, and only then is the pack unprotected |
@@ -190,18 +190,9 @@ _Assumes 100 Wh usable (six 5,300 mAh cells at 3.7 V nominal, 85 % usable; about
 
 ---
 
-## 9. Bring-up checklist
+## 9. Bring-up
 
-Every step needs only a multimeter. `docs/schematic-and-notes.html` has a table of which spare part to reach for when a check is off.
-
-1. Check the wiring with no power applied: no continuity BAT+ to GND. Check the polarity of D1 (band to BAT+) and of C2, C4 and C5.
-2. Flash the MCU over USB before it goes on the board, or with JP1 open.
-3. First power, before the XIAO is soldered in: bench supply at 20 V (limit 50 mA), JP1 open. The current should be close to zero. Measure the buck output: 3.17 to 3.43 V.
-4. Supply off. Solder the XIAO in on its pin headers (there is no socket, so it stays on the board), then close JP1. Supply at 24 V (limit ~0.5 A), strip disconnected. Pair, then switch the light on: the BEC output reads 12 V and Q1 gate to source reads about half the supply voltage. Switch it off: the BEC input (Q1 drain) drops from the supply voltage to 12 V or less. The BEC output itself only decays slowly, because C4 holds it up, so do not wait for it to reach 0 V.
-5. Connect the strip and raise the limit to 1.5 A. Check the fades and that level 1 is just visible (`DIMMER_MIN_DUTY` first, then R6: see 5.4 note 8). At full brightness, Q1 source to drain should stay under 0.2 V and Q3 drain to source under 0.1 V.
-6. Measure the sleep current with the light off (target ~0.1 to 0.3 mA at 24 V). Open JP1 to see the MCU's share.
-7. Test the cut-off, without a computer on USB (the cut-off is skipped with one): supply at 19.3 V → light fades out, device sleeps. 20.5 V → stays off. 21.5 V → recovers at the next wake. Use a 5 min re-check interval while testing.
-8. Calibrate the divider. Then connect the pack via F1.
+The bring-up is written out in `kicad/README.md`, together with the order to solder the perfboard in: the checks before the XIAO goes on, then the first boot on USB, the calibration of the battery reading, the BEC switch, the strip, the sleep current, the cut-off and the move to the pack. Every step needs only a bench supply and a multimeter, and says what to reach for when a check is off. `docs/schematic-and-notes.html` has the same remedies as a table by part.
 
 ---
 
@@ -212,7 +203,7 @@ Every step needs only a multimeter. `docs/schematic-and-notes.html` has a table 
 - **Max brightness:** `DIMMER_MAX_DUTY` can cap the strip below 14 W if you never need full brightness. That protects the pack and stretches runtime.
 - **Fuse series:** the Littelfuse series of F1 has not been confirmed. Confirm from its datasheet that it is DC rated before relying on it. The pack has no BMS, so F1 is the only short-circuit protection, and it only covers faults behind it: keep the lead from the pack to F1 short and well insulated.
 - **PWM frequency range:** `DIMMER_PWM_FREQ_HZ` accepts up to 20000 in Kconfig, but `main/dimmer.c` fixes the timer at 14 bits, which only fits up to about 4.88 kHz on the C6's 80 MHz clock. Going higher needs a lower resolution in the code.
-- **Q3 at 3.3 V gate drive:** the IRLZ44N is specified from 4 V upwards. Typical parts are fine at 1.2 A; bring-up step 5 checks it.
+- **Q3 at 3.3 V gate drive:** the IRLZ44N is specified from 4 V upwards. Typical parts are fine at 1.2 A; the bring-up checks it with the strip at full brightness.
 - **Antenna:** the XIAO's on-board antenna may be weak inside an enclosure. An external antenna needs a firmware change to the RF switch pins.
 
 ---
