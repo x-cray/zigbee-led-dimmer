@@ -1,0 +1,7 @@
+(version 1)
+
+# The wire from the pack's plus terminal to the fuse is not fused.
+# Nothing of another net may sit in a hole next to it: no pad, and no bare wire 1 mm wide.
+(rule "Nothing next to the unfused battery wire"
+	(condition "A.NetName == '/BAT+' && B.NetName != '/BAT+'")
+	(constraint clearance (min 1.6mm)))

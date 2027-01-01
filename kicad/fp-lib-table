@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "dimmer")(type "KiCad")(uri "${KIPRJMOD}/dimmer.pretty")(options "")(descr "Perfboard footprints of the dimmer"))
+)
