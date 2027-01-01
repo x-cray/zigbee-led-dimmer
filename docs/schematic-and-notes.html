@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Zigbee LED dimmer: schematic and design notes</title>
+<meta name="claude:search" content="Schematic and design notes for a 6S battery-powered Zigbee LED strip dimmer built on a Seeed XIAO ESP32-C6, with spare component values and bench checks.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{
+  --paper:#e9eeec; --surface:#f8faf9; --ink:#15222b; --muted:#566571; --rule:#c2cccf;
+  --net:#0a6789; --ok:#1c7548; --warn:#8f5400; --tag:#dfe6e5; --hl:#fff3c4;
+  --f-head:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow","Helvetica Neue",sans-serif;
+  --f-body:"Avenir Next","Segoe UI","Helvetica Neue",system-ui,sans-serif;
+  --f-mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#0f161b; --surface:#161f26; --ink:#dde6ea; --muted:#94a4ae; --rule:#2c3a44;
+    --net:#6fc6e4; --ok:#6fd3a0; --warn:#f0b55a; --tag:#22303a; --hl:#3d3413;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0f161b; --surface:#161f26; --ink:#dde6ea; --muted:#94a4ae; --rule:#2c3a44;
+  --net:#6fc6e4; --ok:#6fd3a0; --warn:#f0b55a; --tag:#22303a; --hl:#3d3413;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 var(--f-body)}
+main{max-width:1240px;margin:0 auto;padding:28px 20px 72px}
+h1,h2,h3{font-family:var(--f-head);font-weight:600;letter-spacing:.01em;line-height:1.15;margin:0}
+h2{font-size:1.7rem;margin:56px 0 14px;padding-top:14px;border-top:2px solid var(--ink)}
+h2 small{font:500 .72rem/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:8px}
+h3{font-size:1.2rem;margin:28px 0 8px}
+p{margin:0 0 12px;max-width:76ch}
+ul,ol{margin:0 0 12px;padding-left:22px;max-width:76ch}
+li{margin-bottom:6px}
+a{color:var(--net)}
+code,.mono{font-family:var(--f-mono);font-size:.9em}
+.muted{color:var(--muted)}
+
+/* title block */
+.tb{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));border:2px solid var(--ink);background:var(--surface)}
+.tb > div{padding:10px 14px;border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);min-width:0}
+.tb .title{grid-row:span 2;display:flex;flex-direction:column;justify-content:center;border-right:2px solid var(--ink)}
+.tb h1{font-size:clamp(1.7rem,3.6vw,2.6rem)}
+.tb .title p{margin:8px 0 0;color:var(--muted);font-size:.95rem}
+.tb dt{font:500 .66rem/1.2 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.tb dd{margin:0;font-weight:600;font-size:.95rem;overflow-wrap:anywhere}
+.tb dl{margin:0}
+@media (max-width:820px){.tb{grid-template-columns:1fr 1fr}.tb .title{grid-column:1/-1;grid-row:auto;border-right:0;border-bottom:2px solid var(--ink)}}
+
+.verdict{display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:start;margin:26px 0 0;padding:16px 18px;background:var(--surface);border-left:6px solid var(--ok)}
+.verdict strong.big{font:600 1.5rem/1.1 var(--f-head);color:var(--ok);white-space:nowrap}
+.verdict p{margin:0}
+@media (max-width:640px){.verdict{grid-template-columns:1fr}}
+
+figure{margin:18px 0 0}
+.sheet{border:2px solid var(--ink);background:var(--surface);overflow-x:auto}
+.sheet svg{display:block;width:100%;min-width:1120px;height:auto}
+.sheet.small svg{min-width:520px;max-width:680px}
+figcaption{font-size:.88rem;color:var(--muted);margin-top:8px;max-width:90ch}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;margin-top:10px;font-size:.88rem}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.sw{width:22px;height:0;border-top:3px solid var(--ink);display:inline-block}
+.sw.opt{border-top-style:dashed}
+
+/* svg classes */
+svg .w{stroke:var(--ink);stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}
+svg .c{stroke:var(--ink);stroke-width:2;fill:var(--surface)}
+svg .plate{stroke-width:3}
+svg .fillp{fill:var(--surface)}
+svg .jp{stroke-width:5}
+svg .opt{stroke-dasharray:5 4}
+svg .leg{stroke-width:3}
+svg .dot{fill:var(--ink)}
+svg .af{fill:var(--ink)}
+svg text{font-family:var(--f-body);fill:var(--ink)}
+svg .r{font-size:15px;font-weight:700;stroke:none}
+svg .v{font-size:14px;stroke:none}
+svg .p{font-size:12px;fill:var(--muted);stroke:none}
+svg .note{font-size:12px;fill:var(--muted);font-style:italic;stroke:none}
+svg .n{font-family:var(--f-mono);font-size:12.5px;fill:var(--net);font-weight:600;stroke:none}
+
+/* tables */
+.scroll{overflow-x:auto;border:1px solid var(--rule);background:var(--surface);margin:14px 0 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--rule)}
+thead th{font:600 .68rem/1.3 var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);border-bottom:2px solid var(--ink);white-space:nowrap}
+tbody tr:last-child td{border-bottom:0}
+td.ref{font-family:var(--f-mono);font-weight:700;white-space:nowrap}
+.changes td:first-child{width:44px}
+.changes td:nth-child(2){min-width:190px;font-weight:600}
+.changes td:nth-child(3){min-width:320px}
+.changes td:nth-child(4){min-width:200px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px;align-items:start}
+footer{margin-top:56px;padding-top:14px;border-top:1px solid var(--rule);font-size:.85rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+
+<header class="tb">
+  <div class="title">
+    <h1>Zigbee LED dimmer</h1>
+    <p>Schematic and design notes</p>
+  </div>
+  <div><dl><dt>Design</dt><dd>Final: 6S pack, 12 V BEC, low-side PWM</dd></dl></div>
+  <div><dl><dt>Date</dt><dd>25 Dec 2026</dd></dl></div>
+  <div><dl><dt>Status</dt><dd>Not built, nothing tested on hardware</dd></dl></div>
+  <div><dl><dt>Supply</dt><dd>6S Li-ion, 6 × 5,300 mAh, no BMS</dd></dl></div>
+  <div style="grid-column:span 2"><dl><dt>Load</dt><dd>12 V LED strip, 14 W max</dd></dl></div>
+</header>
+
+<section class="verdict" aria-label="Summary">
+  <strong class="big">Final design</strong>
+  <p>A sleepy Zigbee end device on a XIAO ESP32-C6 switches the 6S pack to the 12 V BEC (a Mateksys mBEC12S) and dims the strip with a low-side MOSFET. Gate voltages stay inside their ratings, and both switches fall to a safe off state through their pull-down resistors at boot and in deep sleep. The pack has no BMS: a 19.5 V cut-off, a balance charge every time and the fuse stand in for it. Nothing has run on hardware yet. Bring-up needs a current-limited supply and a multimeter; no oscilloscope.</p>
+</section>
+
+<h2 id="schematic"><small>Sheet 1</small>Schematic</h2>
+<figure>
+  <div class="sheet">
+<svg viewBox="0 0 1420 740" role="img" aria-label="Schematic: XT60 battery input through fuse F1 to the BAT+ rail with capacitor C2 and 30 volt zener D1 to ground; divider R4 and R5 with C1 to the ADC pin; regulator U2 through jumper JP1 to the 3V3 pin with C5; BEC_EN pin drives Q2, which pulls the gate of P-MOSFET Q1 through R2, with R1 and optional C3 from gate to source; Q1 feeds the 12 volt BEC, C4 and the LED strip; N-MOSFET Q3 switches the strip return, driven from the PWM pin through R6 with R7 to ground.">
+<rect class="c" x="24" y="84" width="50" height="112" rx="2"/>
+<text class="r" x="49" y="70" text-anchor="middle">J1</text>
+<text class="v" x="49" y="216" text-anchor="middle">XT60</text>
+<text class="p" x="58" y="115" text-anchor="middle">+</text>
+<text class="p" x="58" y="175" text-anchor="middle">−</text>
+<path class="w" d="M74,170 L104,170 L104,196"/>
+<path class="w" d="M91,196 H117 M96,201 H112 M101,206 H107"/>
+<path class="w" d="M74,110 L130,110"/>
+<rect class="c" x="130" y="101" width="50" height="18" rx="4"/>
+<path class="w" d="M130,110 L180,110"/>
+<text class="r" x="155" y="74" text-anchor="middle">F1</text>
+<text class="v" x="155" y="91" text-anchor="middle">2 A</text>
+<path class="w" d="M180,110 L1010,110"/>
+<text class="n" x="640" y="100" text-anchor="middle">BAT+  18.0 to 25.2 V</text>
+<circle class="dot" cx="230" cy="110" r="3.6"/>
+<path class="w" d="M230,110 L230,185"/>
+<path class="w plate" d="M216,185 H244 M216,195 H244"/><path class="w" d="M204,177 H212 M208,173 V181"/>
+<path class="w" d="M230,195 L230,246"/>
+<path class="w" d="M217,246 H243 M222,251 H238 M227,256 H233"/>
+<text class="r" x="250" y="188" text-anchor="start">C2</text>
+<text class="v" x="250" y="205" text-anchor="start">100 µF</text>
+<text class="v" x="250" y="221" text-anchor="start">63 V</text>
+<circle class="dot" cx="320" cy="110" r="3.6"/>
+<path class="w" d="M320,110 L320,180"/>
+<path class="w fillp" d="M308,204 H332 L320,181 Z"/><path class="w" d="M303,185 L308,180 H332 L337,175"/>
+<path class="w" d="M320,204 L320,246"/>
+<path class="w" d="M307,246 H333 M312,251 H328 M317,256 H323"/>
+<text class="r" x="344" y="188" text-anchor="start">D1</text>
+<text class="v" x="344" y="205" text-anchor="start">30 V</text>
+<text class="v" x="344" y="221" text-anchor="start">1 W</text>
+<circle class="dot" cx="410" cy="110" r="3.6"/>
+<path class="w" d="M410,110 L410,280"/>
+<rect class="c" x="401" y="280" width="18" height="60" rx="2"/>
+<path class="w" d="M410,340 L410,430"/>
+<text class="r" x="428" y="306" text-anchor="start">R4</text>
+<text class="v" x="428" y="323" text-anchor="start">1 MΩ 1 %</text>
+<circle class="dot" cx="410" cy="400" r="3.6"/>
+<path class="w" d="M410,400 L600,400"/>
+<circle class="dot" cx="470" cy="400" r="3.6"/>
+<rect class="c" x="401" y="430" width="18" height="60" rx="2"/>
+<path class="w" d="M410,490 L410,536"/>
+<path class="w" d="M397,536 H423 M402,541 H418 M407,546 H413"/>
+<text class="r" x="392" y="456" text-anchor="end">R5</text>
+<text class="v" x="392" y="473" text-anchor="end">100 kΩ 1 %</text>
+<path class="w" d="M470,400 L470,455"/>
+<path class="w plate" d="M456,455 H484 M456,465 H484"/>
+<path class="w" d="M470,465 L470,520 L410,520"/>
+<circle class="dot" cx="410" cy="520" r="3.6"/>
+<text class="r" x="490" y="458" text-anchor="start">C1</text>
+<text class="v" x="490" y="475" text-anchor="start">100 nF</text>
+<text class="n" x="545" y="392" text-anchor="middle">ADC</text>
+<circle class="dot" cx="510" cy="110" r="3.6"/>
+<path class="w" d="M510,110 L510,225 L530,225"/>
+<rect class="c" x="530" y="190" width="100" height="70" rx="2"/>
+<text class="r" x="580" y="164" text-anchor="middle">U2</text>
+<text class="v" x="580" y="181" text-anchor="middle">Pololu D24V7F3</text>
+<text class="p" x="580" y="209" text-anchor="middle">3.3 V buck</text>
+<text class="p" x="537" y="229" text-anchor="start">VIN</text>
+<text class="p" x="623" y="229" text-anchor="end">VOUT</text>
+<text class="p" x="580" y="253" text-anchor="middle">GND</text>
+<path class="w" d="M580,260 L580,282"/>
+<path class="w" d="M567,282 H593 M572,287 H588 M577,292 H583"/>
+<path class="w" d="M630,225 L656,225"/>
+<path class="w jp" d="M660,225 H690"/>
+<circle class="c" cx="660" cy="225" r="4.5"/>
+<circle class="c" cx="690" cy="225" r="4.5"/>
+<text class="r" x="675" y="205" text-anchor="middle">JP1</text>
+<path class="w" d="M694.5,225 L800,225 L800,270"/>
+<circle class="dot" cx="730" cy="225" r="3.6"/>
+<path class="w" d="M730,225 L730,350"/>
+<text class="n" x="765" y="217" text-anchor="middle">3V3</text>
+<path class="w plate" d="M786,270 H814 M786,280 H814"/><path class="w" d="M774,262 H782 M778,258 V266"/>
+<path class="w" d="M800,280 L800,318"/>
+<path class="w" d="M787,318 H813 M792,323 H808 M797,328 H803"/>
+<text class="r" x="820" y="276" text-anchor="start">C5</text>
+<text class="v" x="820" y="293" text-anchor="start">220 µF</text>
+<rect class="c" x="600" y="350" width="190" height="300" rx="2"/>
+<text class="r" x="695" y="482" text-anchor="middle">U1</text>
+<text class="v" x="695" y="500" text-anchor="middle">Seeed XIAO</text>
+<text class="v" x="695" y="517" text-anchor="middle">ESP32-C6</text>
+<text class="p" x="608" y="404" text-anchor="start">D0 / GPIO0</text>
+<text class="p" x="730" y="367" text-anchor="middle">3V3</text>
+<text class="p" x="782" y="434" text-anchor="end">D1 / GPIO1</text>
+<text class="p" x="782" y="614" text-anchor="end">D2 / GPIO2</text>
+<text class="p" x="695" y="642" text-anchor="middle">GND</text>
+<text class="note" x="695" y="560" text-anchor="middle">USB-C only with JP1 open</text>
+<text class="note" x="695" y="575" text-anchor="middle">or the pack unplugged</text>
+<path class="w" d="M695,650 L695,672"/>
+<path class="w" d="M682,672 H708 M687,677 H703 M692,682 H698"/>
+<path class="w" d="M790,430 L910,430"/>
+<circle class="dot" cx="850" cy="430" r="3.6"/>
+<text class="n" x="796" y="421" text-anchor="start">BEC_EN</text>
+<path class="w" d="M850,430 L850,460"/>
+<rect class="c" x="841" y="460" width="18" height="60" rx="2"/>
+<path class="w" d="M850,520 L850,544"/>
+<path class="w" d="M837,544 H863 M842,549 H858 M847,554 H853"/>
+<text class="r" x="868" y="486" text-anchor="start">R3</text>
+<text class="v" x="868" y="503" text-anchor="start">10 kΩ</text>
+<g transform="translate(940,430) "><circle class="c" cx="4" cy="0" r="23"/><path class="w" d="M-30,0 H-11 M-11,-12 V12 M-4,-17 V-9 M-4,-4 V4 M-4,9 V17 M-4,-13 H20 V-30 M-4,13 H20 V30 M-4,0 H20 V13"/><path class="af" d="M-3,0 L6,-4.5 L6,4.5 Z"/></g>
+<path class="w" d="M960,460 L960,482"/>
+<path class="w" d="M947,482 H973 M952,487 H968 M957,492 H963"/>
+<text class="r" x="974" y="425" text-anchor="start">Q2</text>
+<text class="v" x="974" y="442" text-anchor="start">2N7000</text>
+<path class="w" d="M960,400 L960,370"/>
+<rect class="c" x="951" y="310" width="18" height="60" rx="2"/>
+<path class="w" d="M960,310 L960,250"/>
+<text class="r" x="978" y="336" text-anchor="start">R2</text>
+<text class="v" x="978" y="353" text-anchor="start">47 kΩ</text>
+<path class="w" d="M880,250 L1040,250 L1040,160"/>
+<circle class="dot" cx="920" cy="250" r="3.6"/>
+<circle class="dot" cx="960" cy="250" r="3.6"/>
+<circle class="dot" cx="920" cy="110" r="3.6"/>
+<path class="w" d="M920,110 L920,150"/>
+<rect class="c" x="911" y="150" width="18" height="60" rx="2"/>
+<path class="w" d="M920,210 L920,250"/>
+<text class="r" x="938" y="176" text-anchor="start">R1</text>
+<text class="v" x="938" y="193" text-anchor="start">47 kΩ</text>
+<circle class="dot" cx="880" cy="110" r="3.6"/>
+<path class="w opt" d="M880,110 L880,175"/>
+<path class="w plate" d="M866,175 H894 M866,185 H894"/>
+<path class="w opt" d="M880,185 L880,250"/>
+<text class="r" x="862" y="172" text-anchor="end">C3</text>
+<text class="v" x="862" y="189" text-anchor="end">100 nF</text>
+<text class="note" x="862" y="205" text-anchor="end">optional</text>
+<g transform="translate(1040,130) scale(1,-1) rotate(90)"><circle class="c" cx="4" cy="0" r="23"/><path class="w" d="M-30,0 H-11 M-11,-12 V12 M-4,-17 V-9 M-4,-4 V4 M-4,9 V17 M-4,-13 H20 V-30 M-4,13 H20 V30 M-4,0 H20 V13"/><path class="af" d="M14,0 L5,-4.5 L5,4.5 Z"/></g>
+<text class="r" x="1040" y="64" text-anchor="middle">Q1</text>
+<text class="v" x="1040" y="81" text-anchor="middle">IRF9540N</text>
+<text class="p" x="1003" y="101" text-anchor="end">S</text>
+<text class="p" x="1077" y="101" text-anchor="start">D</text>
+<text class="p" x="1049" y="180" text-anchor="start">G</text>
+<text class="note" x="1052" y="224" text-anchor="start">VGS = −VBAT ÷ 2</text>
+<path class="w" d="M1070,110 L1130,110"/>
+<text class="n" x="1100" y="134" text-anchor="middle">SW_BAT</text>
+<rect class="c" x="1130" y="80" width="100" height="70" rx="2"/>
+<text class="r" x="1180" y="48" text-anchor="middle">U3</text>
+<text class="v" x="1180" y="65" text-anchor="middle">Mateksys mBEC12S</text>
+<text class="p" x="1137" y="114" text-anchor="start">IN</text>
+<text class="p" x="1223" y="114" text-anchor="end">OUT</text>
+<text class="p" x="1180" y="143" text-anchor="middle">GND</text>
+<path class="w" d="M1180,150 L1180,176"/>
+<path class="w" d="M1167,176 H1193 M1172,181 H1188 M1177,186 H1183"/>
+<path class="w" d="M1230,110 L1370,110 L1370,190"/>
+<circle class="dot" cx="1270" cy="110" r="3.6"/>
+<text class="n" x="1322" y="101" text-anchor="middle">+12 V</text>
+<path class="w" d="M1270,110 L1270,185"/>
+<path class="w plate" d="M1256,185 H1284 M1256,195 H1284"/><path class="w" d="M1244,177 H1252 M1248,173 V181"/>
+<path class="w" d="M1270,195 L1270,246"/>
+<path class="w" d="M1257,246 H1283 M1262,251 H1278 M1267,256 H1273"/>
+<text class="r" x="1290" y="212" text-anchor="start">C4</text>
+<text class="v" x="1290" y="229" text-anchor="start">1000 µF</text>
+<text class="v" x="1290" y="245" text-anchor="start">16 V</text>
+<rect class="c" x="1352" y="190" width="36" height="190" rx="2"/>
+<text class="p" x="0" y="0" text-anchor="middle" transform="translate(1374,285) rotate(-90)">LED strip 12 V, 14 W max</text>
+<path class="w" d="M1370,380 L1370,580"/>
+<g transform="translate(1350,610) "><circle class="c" cx="4" cy="0" r="23"/><path class="w" d="M-30,0 H-11 M-11,-12 V12 M-4,-17 V-9 M-4,-4 V4 M-4,9 V17 M-4,-13 H20 V-30 M-4,13 H20 V30 M-4,0 H20 V13"/><path class="af" d="M-3,0 L6,-4.5 L6,4.5 Z"/></g>
+<path class="w" d="M1370,640 L1370,662"/>
+<path class="w" d="M1357,662 H1383 M1362,667 H1378 M1367,672 H1373"/>
+<text class="r" x="1356" y="541" text-anchor="end">Q3</text>
+<text class="v" x="1356" y="558" text-anchor="end">IRLZ44N</text>
+<path class="w" d="M790,610 L1180,610"/>
+<text class="n" x="796" y="601" text-anchor="start">PWM</text>
+<rect class="c" x="1180" y="601" width="60" height="18" rx="2"/>
+<path class="w" d="M1240,610 L1320,610"/>
+<circle class="dot" cx="1280" cy="610" r="3.6"/>
+<text class="r" x="1210" y="577" text-anchor="middle">R6</text>
+<text class="v" x="1210" y="594" text-anchor="middle">100 Ω</text>
+<path class="w" d="M1280,610 L1280,630"/>
+<rect class="c" x="1271" y="630" width="18" height="60" rx="2"/>
+<path class="w" d="M1280,690 L1280,712"/>
+<path class="w" d="M1267,712 H1293 M1272,717 H1288 M1277,722 H1283"/>
+<text class="r" x="1262" y="656" text-anchor="end">R7</text>
+<text class="v" x="1262" y="673" text-anchor="end">100 kΩ</text>
+</svg>
+  </div>
+  <div class="legend" aria-hidden="true">
+    <span><i class="sw"></i>fitted</span>
+    <span><i class="sw opt"></i>optional (C3)</span>
+  </div>
+  <figcaption>All ground symbols are one net; join them at the J1 negative terminal. U2 is always powered and feeds only the MCU. Q1 switches the pack to the BEC, and Q3 dims the strip on its return side. Scroll sideways on a narrow screen.</figcaption>
+</figure>
+
+<h2 id="notes"><small>Design notes</small>Why each part is there</h2>
+<div class="scroll">
+<table class="changes">
+<thead><tr><th>Ref</th><th>Part</th><th>Why</th><th>Values</th></tr></thead>
+<tbody>
+<tr><td class="ref">F1</td><td>A fuse with a real DC breaking rating</td>
+<td>A shorted 6S pack can deliver well over 100 A. Glass 5x20 mm fuses are specified to break about 35 A at 250 V AC and carry no DC rating, so none is used here. The axial Littelfuse part looks like the Pico II 251 type, which the datasheet rates to break 300 A at its DC voltage. The series has not been confirmed, so treat that figure as likely, not certain.</td>
+<td>Axial 2 A fuse soldered on the board; the same type in 3 A as the spare value.</td></tr>
+<tr><td class="ref">JP1</td><td>A jumper between U2 and the 3V3 pin</td>
+<td>With JP1 open, the board regulator and U2 cannot fight over the 3.3 V rail, so USB serial logging is safe while the pack powers the BEC and strip. It also gives you a place to measure the MCU current alone. With JP1 closed, never connect USB and the pack together.</td>
+<td>Two header pins and a jumper cap, which you have.</td></tr>
+<tr><td class="ref">C2<br>D1</td><td>Damping and a clamp at the input of U2</td>
+<td>Plugging a charged pack into a board with ceramic input capacitors makes the input ring above the pack voltage. U2 is destroyed at 36 V and Pololu reports spikes close to that from a 20 V source. The electrolytic damps the ringing; the zener takes what is left. A TVS diode that only starts conducting at about 36 V would be too late, so a 30 V 1 W zener is the better fit.</td>
+<td>C2 100 µF 63 V, D1 30 V 1 W zener, both right next to U2.</td></tr>
+<tr><td class="ref">Q1<br>Q2</td><td>The switch in front of the BEC</td>
+<td>The mBEC12S draws up to 5 mA with no load, by Matek's own figure. That is 120 mW at 24 V, about forty times the standby draw of everything else on the board, and it would cost up to a third of the runtime at one hour of light a day. Q1 cuts the BEC off whenever the light is off. The BEC is rated for 60 V in, so the plug-in spike that threatens U2 is no threat to it.</td>
+<td>IRF9540N switched by a 2N7000; FQP27P06 as the spare type for Q1.</td></tr>
+<tr><td class="ref">R1<br>R2</td><td>The gate divider of Q1, 47 kΩ each</td>
+<td>The 2N7000 is only guaranteed to conduct 1 mA with up to 3.0 V on its gate, which leaves little margin at 3.3 V. With 47 kΩ resistors Q2 only has to sink 0.27 mA at a full pack, and the pair dissipates about 7 mW while the light is on. Q1 gets half the pack voltage on its gate.</td>
+<td>47 kΩ for both; a BC547 with a 22 kΩ base resistor as the fallback for Q2.</td></tr>
+<tr><td class="ref">C4<br>C5</td><td>Bulk capacitors on both rails</td>
+<td>C4 gives the 4.9 kHz strip current a local source, which cuts ripple at the BEC output and the whine that inductors and ceramic capacitors make at audible PWM rates. C5 holds the 3.3 V rail up when the radio wakes; a micro-power regulator responds slowly coming out of its idle mode. C4 also holds the 12 V rail up for a while after switch-off, which is harmless.</td>
+<td>C4 is the 1000 µF 16 V capacitor already across the BEC output. C5 220 µF at the 3V3 pin. The two spare 220 µF capacitors can be added beside either.</td></tr>
+<tr><td class="ref">R6</td><td>Gate resistor of Q3, tuned together with <code>DIMMER_MIN_DUTY</code></td>
+<td>The gate of the IRLZ44N takes about 0.25 µs to reach its threshold through 100 Ω plus the pin resistance. The firmware's shortest pulse is 0.2 µs, so the lowest brightness levels will stay dark until one of the two is adjusted. Raising the minimum duty costs nothing; a smaller R6 or a MOSFET with less gate charge fixes it at the source.</td>
+<td>100 Ω fitted; 68, 33 and 220 Ω as spares; IRLZ34N and IRLZ24N for Q3.</td></tr>
+<tr><td class="ref">C3</td><td>Optional: 100 nF from Q1 gate to source</td>
+<td>When the pack is plugged in, the gate of Q1 is briefly pulled down through its own capacitance and the BEC sees a short pulse. C3 stops that and turns the switch-on into a 2 ms soft start, which is kinder to the fuse. Harmless to leave out.</td>
+<td>One of the 100 nF ceramics.</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="two">
+<div>
+<h3>Checked by calculation</h3>
+<ul>
+<li><strong>Battery divider.</strong> 2.29 V at the pin with a full pack, 23 µA drain, inside the ADC range at 12 dB attenuation.</li>
+<li><strong>Q1 gate drive.</strong> 12.6 V at a full pack and 9 V at an empty one against a 20 V limit. No gate zener is needed.</li>
+<li><strong>Heat.</strong> Q1 and Q3 each dissipate about 0.15 W at full load. No heatsinks.</li>
+<li><strong>BEC load.</strong> The strip takes at most 1.2 A. The mBEC12S is rated for 2 A continuous at 12 V out from 24 V in, without a heatsink.</li>
+<li><strong>Safe states.</strong> R3 and R7 hold both switches off while the MCU boots, sleeps or is unplugged.</li>
+<li><strong>Cut-off.</strong> 19.5 V cut-off (3.25 V per cell) with 21.0 V recovery, set for a pack without a BMS. After cut-off the whole board draws about 0.04 mA, so the pack has months of reserve.</li>
+</ul>
+</div>
+<div>
+<h3>Still open</h3>
+<ul>
+<li><strong>Q3 at 3.3 V.</strong> The IRLZ44N is specified from 4 V gate drive upwards. Typical parts are fine at 1.2 A; the bench table has the check.</li>
+<li><strong>PWM frequency.</strong> <code>DIMMER_PWM_FREQ_HZ</code> accepts up to 20000, but the timer is fixed at 14 bits, and that only fits up to about 4.88 kHz on an 80 MHz clock. Going higher needs a lower resolution in <code>main/dimmer.c</code>.</li>
+<li><strong>Pack protection.</strong> The pack is six loose 5,300 mAh cells without a BMS. The 19.5 V cut-off, a balance charge every time and the fuse stand in for it. The fuse is the only short-circuit protection.</li>
+<li><strong>Antenna.</strong> The XIAO's on-board antenna may be weak inside an enclosure. An external antenna needs a firmware change.</li>
+<li><strong>Sleep current.</strong> The 0.1 to 0.3 mA estimate has never been measured.</li>
+</ul>
+</div>
+</div>
+
+<h2 id="pins"><small>Sheet 2</small>Pin map and pin order</h2>
+<div class="two">
+<div>
+<div class="scroll">
+<table>
+<thead><tr><th>Signal</th><th>XIAO ESP32-C6</th><th>ESP32-H2 SuperMini</th><th>Goes to</th></tr></thead>
+<tbody>
+<tr><td class="ref">ADC</td><td>D0 / GPIO0</td><td>GPIO1</td><td>R4, R5, C1 junction</td></tr>
+<tr><td class="ref">BEC_EN</td><td>D1 / GPIO1</td><td>GPIO10</td><td>Q2 gate and R3</td></tr>
+<tr><td class="ref">PWM</td><td>D2 / GPIO2</td><td>GPIO11</td><td>R6, then Q3 gate</td></tr>
+<tr><td class="ref">3V3</td><td>3V3</td><td>3V3</td><td>U2 VOUT through JP1</td></tr>
+<tr><td class="ref">GND</td><td>GND</td><td>GND</td><td>Common ground</td></tr>
+</tbody>
+</table>
+</div>
+<p class="muted" style="margin-top:10px">Leave the 5V pin unconnected. The firmware picks these pins from <code>IDF_TARGET</code>; they are all in <code>main/Kconfig.projbuild</code>.</p>
+<h3>Layout notes</h3>
+<ul>
+<li>Return R5 and C1 to the MCU ground pin, away from the strip current path, so the battery reading does not move when the light is on.</li>
+<li>Keep C2 and D1 within a centimetre or two of U2, C4 at the strip terminal and C5 at the 3V3 pin.</li>
+<li>Put R6 and R7 close to the gate of Q3.</li>
+</ul>
+</div>
+<figure style="margin-top:14px">
+  <div class="sheet small">
+<svg viewBox="0 0 640 210" role="img" aria-label="Pin order seen from the printed front with the legs pointing down. TO-220 parts: gate, drain, source. 2N7000: source, gate, drain. BC547: collector, base, emitter.">
+<rect class="c" x="76" y="28" width="68" height="26" rx="2"/>
+<circle class="c" cx="110" cy="41" r="6"/>
+<rect class="c" x="76" y="54" width="68" height="52" rx="2"/>
+<path class="w leg" d="M90,106 L90,150"/>
+<text class="r" x="90" y="168" text-anchor="middle">G</text>
+<path class="w leg" d="M110,106 L110,150"/>
+<text class="r" x="110" y="168" text-anchor="middle">D</text>
+<path class="w leg" d="M130,106 L130,150"/>
+<text class="r" x="130" y="168" text-anchor="middle">S</text>
+<text class="v" x="110" y="196" text-anchor="middle">TO-220: Q1 and Q3, all types</text>
+<path class="c" d="M304,104 V56 Q304,40 320,40 H340 Q356,40 356,56 V104 Z"/>
+<text class="note" x="330" y="78" text-anchor="middle">flat face</text>
+<path class="w leg" d="M313,104 L313,150"/>
+<text class="r" x="313" y="168" text-anchor="middle">S</text>
+<path class="w leg" d="M330,104 L330,150"/>
+<text class="r" x="330" y="168" text-anchor="middle">G</text>
+<path class="w leg" d="M347,104 L347,150"/>
+<text class="r" x="347" y="168" text-anchor="middle">D</text>
+<text class="v" x="330" y="196" text-anchor="middle">2N7000 (Q2)</text>
+<path class="c" d="M504,104 V56 Q504,40 520,40 H540 Q556,40 556,56 V104 Z"/>
+<text class="note" x="530" y="78" text-anchor="middle">flat face</text>
+<path class="w leg" d="M513,104 L513,150"/>
+<text class="r" x="513" y="168" text-anchor="middle">C</text>
+<path class="w leg" d="M530,104 L530,150"/>
+<text class="r" x="530" y="168" text-anchor="middle">B</text>
+<path class="w leg" d="M547,104 L547,150"/>
+<text class="r" x="547" y="168" text-anchor="middle">E</text>
+<text class="v" x="530" y="196" text-anchor="middle">BC547 (Q2 fallback)</text>
+</svg>
+  </div>
+  <figcaption>Pin order seen from the printed front with the legs pointing down. All the TO-220 parts, spares included, share the same pin order. The two TO-92 parts do not, so check before swapping one for the other.</figcaption>
+</figure>
+</div>
+
+<h2 id="bench"><small>Bring-up</small>What to swap if the bench disagrees</h2>
+<p>Every check uses a multimeter, your eyes or your ears. The one thing this cannot show is the plug-in spike itself; C2 and D1 are there so that it does not need to be seen.</p>
+<div class="scroll">
+<table class="changes">
+<thead><tr><th>Ref</th><th>Check</th><th>If it is off</th><th>Reach for</th></tr></thead>
+<tbody>
+<tr><td class="ref">U2</td><td>VOUT with JP1 open: 3.17 to 3.43 V</td><td>Missing or wrong voltage</td><td>The spare D24V7F3. Check D1 is the right way round first: the banded end goes to BAT+.</td></tr>
+<tr><td class="ref">Q2</td><td>Q1 gate to source with the light on: about half the pack voltage</td><td>Clearly lower or wandering, so Q2 is not fully on at 3.3 V</td><td>Another 2N7000 from the spares. If none does it, measure BEC_EN: it must reach about 3.3 V. If it does, fit a BC547 with 22 kΩ between BEC_EN and its base.</td></tr>
+<tr><td class="ref">Q1</td><td>SW_BAT after switching off: drops from pack voltage to 12 V or less. It does not reach 0 V quickly, because C4 feeds back through the BEC</td><td>Stays at pack voltage</td><td>Nothing yet. This is almost always the pin order of Q1 or a missing R1.</td></tr>
+<tr><td class="ref">Q1</td><td>Source to drain at full brightness: under 0.2 V</td><td>Higher, or Q1 is warm</td><td>FQP27P06.</td></tr>
+<tr><td class="ref">Q3</td><td>Drain to source at full brightness: under 0.1 V</td><td>Higher, or Q3 is warm</td><td>The other IRLZ44N. Not the IRLZ24N, which has the highest on-resistance.</td></tr>
+<tr><td class="ref">R6</td><td>Levels 1 to 10 give faint, steady light</td><td>The first levels stay dark or flicker</td><td>Raise <code>DIMMER_MIN_DUTY</code> to 40 to 80 first. Then R6 at 68 Ω, then 33 Ω. Then Q3 as IRLZ34N or IRLZ24N.</td></tr>
+<tr><td class="ref">C4</td><td>No sound with the strip at about 30 %</td><td>A whine from the BEC or the strip</td><td>Move C4 right up to the strip terminal, or add a spare 220 µF there.</td></tr>
+<tr><td class="ref">R6</td><td>Zigbee commands land just as well with the light on</td><td>Slow or lost commands only while lit</td><td>R6 at 220 Ω, and keep the strip leads away from the antenna end of the board.</td></tr>
+<tr><td class="ref">C5</td><td>On pack power the device stays joined all day</td><td>It drops off and rejoins, or the next USB log shows a brownout reset</td><td>Add a spare 220 µF beside C5 and shorten the 3V3 wiring.</td></tr>
+<tr><td class="ref">D1</td><td>Standby current from 24 V with the light off, on the mA range: 0.1 to 0.3 mA</td><td>Clearly higher</td><td>Open JP1 to see the MCU's share. Then lift D1 and try the 33 V zener.</td></tr>
+<tr><td class="ref">C1</td><td>Reported voltage within about 1 % of the multimeter after calibration</td><td>Offset, or the reading jitters</td><td>Offset is firmware: <code>BATT_DIVIDER_RATIO_X10000</code> = 110000 × meter ÷ reported. For jitter, solder the spare 100 nF capacitors in parallel with C1.</td></tr>
+<tr><td class="ref">F1</td><td>Never opens in normal use</td><td>Opens when the light switches on</td><td>Fit C3 if you left it out. If it still opens, fit the 3 A fuse of the same type. Never a glass fuse: it cannot break the pack's short-circuit current.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>First power-up</h3>
+<ol>
+<li>Flash the XIAO over USB before it goes on the board, or with JP1 open.</li>
+<li>Before the XIAO is soldered in: bench supply at 20 V, limit 50 mA, JP1 open. The current should read close to zero. Measure U2 VOUT.</li>
+<li>Supply off. Solder the XIAO in on its pin headers (there is no socket, so it stays on the board), then close JP1. Limit 150 mA. The board should boot, join and settle to its sleep current.</li>
+<li>Connect the BEC and the strip, raise the limit to 1.5 A, switch on from Home Assistant and work down the table above.</li>
+<li>Move to the pack only after that, with F1 fitted.</li>
+</ol>
+
+<footer>
+<p>Sources: <code>docs/ZB-battery-powered.md</code>, <code>README.md</code> and <code>main/</code> in the project folder; Pololu product pages for U2; the Mateksys product page for the mBEC12S; the Littelfuse Pico II 251 datasheet for F1.</p>
+</footer>
+
+</main>
+</body>
+</html>

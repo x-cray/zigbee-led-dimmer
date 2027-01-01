@@ -199,7 +199,7 @@ All 14 tests passed on a bare board on 31 Dec 2026. They have not been run with 
 
 ## Perfboard layout
 
-`kicad/` holds the layout of the circuit on the 5 x 7 cm perfboard, as a KiCad 10 project. The KiCad files are the source: the layout is changed in KiCad. It is a draft: KiCad's checks pass, but the board is not built, and the hole count and some part sizes are assumed. `kicad/README.md` says how to read it, how to run the checks, what to check before soldering and how to change it.
+`kicad/` holds the layout of the circuit on the 5 x 7 cm perfboard, as a KiCad 10 project. The KiCad files are the source: the layout is changed in KiCad. It is a draft: KiCad's checks pass, but the board is not built. `kicad/README.md` says how to read it, how to run the checks, what to check before soldering and how to change it.
 
 ## Files
 

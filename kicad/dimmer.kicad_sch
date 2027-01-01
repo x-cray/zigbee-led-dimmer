@@ -4548,7 +4548,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "dimmer:CP_Radial_D10.0mm_P5.08mm"
+		(property "Footprint" "dimmer:CP_Radial_D8.0mm_P2.54mm"
 			(at 76.2 43.18 0)
 			(hide yes)
 			(show_name no)
@@ -5018,7 +5018,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "dimmer:C_Ceramic_P5.08mm"
+		(property "Footprint" "dimmer:C_Ceramic_P2.54mm"
 			(at 60.96 81.28 0)
 			(hide yes)
 			(show_name no)

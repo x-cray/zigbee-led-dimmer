@@ -2,7 +2,7 @@
 
 The layout of the dimmer on the 5 x 7 cm perfboard, as a KiCad 10 project, so that the build can be tried on screen before anything is soldered. Open `dimmer.kicad_pro` in KiCad. The KiCad files are the source: the layout is changed in KiCad.
 
-It is a draft. KiCad's checks pass, but the board has not been built, and the sizes under "Check before soldering" are assumed.
+It is a draft. KiCad's checks pass, but the board has not been built. "Check before soldering" says what was measured on the real parts and what is still assumed.
 
 ## Files
 
@@ -72,14 +72,18 @@ The result to expect: no findings on the schematic, and on the board no errors a
 
 ## Check before soldering
 
-These were assumed, not measured:
+Measured on the real parts:
 
-1. **The hole count.** The layout takes the board as 24 holes by 18. Count yours. The parts use columns 0 to 23 and rows 0 to 17, so a smaller board does not fit as drawn.
-2. **The regulator's pin order.** U2 lies over columns 7 to 11 with its parts facing up and its pin row in column 11: VOUT in row 0, GND in row 1, VIN in row 2. Compare that with the labels printed on the regulator. If VIN and VOUT are the other way round, it goes in with its parts facing down.
-3. **The capacitors.** C2 is drawn as a 10 mm can on a 5.08 mm lead spacing, C5 as an 8 mm can on 2.54 mm, C1 on 2.54 mm and C3 on 5.08 mm.
-4. **R3's size.** It is drawn 11 mm long and 4.5 mm thick, and Q2 stands right beside it (the first warning above).
-5. **The MOSFETs' pin order.** Q1 and Q3 (TO-220) are G, D, S seen from the printed front. Q2 (2N7000) is S, G, D seen from the flat face. On the board, Q1 and Q3 have their metal tabs towards the terminals, and Q2 has its flat face towards the top.
-6. **The XIAO's height.** The perfboard is double-sided, so it has pads under the XIAO, and the XIAO has bare pads on its underside. Mount it on pin headers or in a socket, not flat on the board. The same goes for the regulator.
+- The perfboard has 24 holes by 18, as drawn.
+- The regulator's pins run VOUT, GND, VIN from the top with its parts facing up, as drawn: U2 lies over columns 7 to 11 with its pin row in column 11.
+- C2 and C5 are 8 mm cans, and share a footprint. C1 and C3 are the same part, with leads 2.54 mm apart, and share one too.
+- There is no socket for the XIAO. It is soldered in on the pin headers that came with it, so it stays on the board: solder it last, after the first power-up check in `docs/ZB-battery-powered.md`. The headers hold it clear of the board, which it needs: the perfboard is double-sided, and the XIAO has bare pads on its underside. The same goes for the regulator.
+
+Still assumed:
+
+- **R3's size.** It is drawn 11 mm long and 4.5 mm thick, and Q2 stands right beside it (the first warning above).
+
+When soldering, mind the pin order of the MOSFETs. Q1 and Q3 (TO-220) are G, D, S seen from the printed front, and stand with their metal tabs towards the terminals. Q2 (2N7000) is S, G, D seen from the flat face, which points to the top of the board.
 
 ## Changing the layout
 
