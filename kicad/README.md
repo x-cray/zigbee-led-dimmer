@@ -95,6 +95,7 @@ The drawing is seen from the component side. Turned over for soldering, left and
 ### Before the first joint
 
 - **Tell R4 and R5 apart.** Measure the resistance of each loose resistor, a probe on each lead: R4 reads about 1 MΩ on the meter's 2 MΩ range, R5 about 100 kΩ on its 200 kΩ range. Keep fingers off the leads of the 1 MΩ one, because skin in parallel pulls the reading down. The check only has to catch a swap: swapped, they would put most of the pack voltage on the ADC pin.
+- **Make a limiter for the power checks.** The bench supply cannot limit its current below 1 A, which is enough to overheat a part that is in the wrong way round. Solder the three spare 100 Ω 0.5 W resistors, the R6 type (brown, black, black, black, brown), end to end: 300 Ω. In the supply's plus lead this chain holds any fault to under 70 mA, and every power check before the XIAO goes on is made through it.
 - **The multimeter reads about 1.4 % low.** Against the bench supply's own display it showed 19.60 V at 19.9 V and 11.81 V at 11.97 V (1 Jan 2027). That is 0.05 V at 3.3 V and 0.17 V at 12 V, which no check here minds: read them straight off the meter. Only the calibration of the battery reading needs an exact figure, and it takes the supply's display as the reference.
 
 ### 1. Parts
@@ -112,8 +113,8 @@ With the board in a clamp the order does not matter; lying on the bench, start w
 | R7 | Resistor, 100 kΩ, 5 %, 0.25 W | (F, 10) and (F, 14) | The 5 % one of the two 100 kΩ types |
 | D1 | Zener diode, 30 V, 1 W | (G, 2) and (D, 2) | The band end in (G, 2) |
 | F1 | Littelfuse axial fuse, 2 A, 125 V | (C, 3) and (G, 3) | |
-| C1 | Ceramic capacitor, 100 nF, 50 V, leads 2.54 mm apart | (N, 1) and (N, 2) | |
-| C3 | Ceramic capacitor, 100 nF, 50 V, leads 2.54 mm apart | (F, 5) and (F, 6) | |
+| C1 | Ceramic capacitor, 100 nF, 50 V, leads 2.54 mm apart | (N, 1) and (N, 2) | Either way round |
+| C3 | Ceramic capacitor, 100 nF, 50 V, leads 2.54 mm apart | (F, 5) and (F, 6) | Either way round |
 | Q2 | 2N7000, N-channel MOSFET, TO-92 | (G, 14), (H, 14) and (I, 14) | Flat face towards row 0: the drain in (G, 14), the gate in (H, 14), the source in (I, 14) |
 | JP1 | Pin header, 2 pins, 2.54 mm, with a jumper cap | (W, 0) and (X, 0) | Leave the cap off |
 | U2 | Pololu D24V7F3, 3.3 V 600 mA step-down regulator, 4 to 36 V in, on a 3-pin header | (L, 0), (L, 1) and (L, 2) | Lying over columns H to L with its parts up: VOUT in (L, 0), GND in (L, 1), VIN in (L, 2) |
@@ -159,7 +160,9 @@ All the wire goes on the solder side, and comes in two kinds:
 
 These wires carry about 1 A with the strip at full brightness, so make them of wire, not of solder bridges alone: pack plus, the fused battery wire to the switch, BEC input, ground lower, 12 V, strip minus, the insulated ground wire down column E, and ground upper between (A, 1) and (E, 1).
 
-Every power check is on the bench supply, not the pack: 20 V with the current limit at 50 mA, minus on (A, 1) and plus on (A, 3), JP1 open, nothing on the other terminals. The current settles near zero each time. Voltages are measured against ground.
+Every power check is on the bench supply, not the pack: 20 V with the limit at 1 A, the lowest it has, JP1 open, nothing on the other terminals. Minus goes on (A, 1). Plus goes through the 300 Ω chain from "Before the first joint": one end of the chain in the terminal at (A, 3), the supply's plus on the other end.
+
+Each time, measure across the chain first, a probe on each of its ends, on the meter's 20 V range. After a few seconds it reads 0.10 V or less, which is under 0.4 mA. More than that means something draws current that should not: supply off at once, because at a full fault the chain gets hot, and look for D1 or C2 the wrong way round, or a solder bridge. Then measure what the check names. Those voltages are measured against ground.
 
 **Group 1: input and buck**
 
@@ -210,7 +213,7 @@ Without power, with the meter on continuity or ohms:
 - **No short on 3V3:** no beep between (U, 4) and (U, 3).
 - **The XIAO's pins to ground:** (O, 2) reads 90 to 100 kΩ, (O, 3) about 10 kΩ, (O, 4) about 100 kΩ.
 
-With power:
+With power, through the 300 Ω chain as in "2. Wire", and with under 0.10 V across the chain:
 
 | Where | Expect |
 |---|---|
@@ -262,7 +265,7 @@ What holds for all of them:
 
 - **USB in means JP1 open.** With JP1 closed, the XIAO's own regulator and the buck would both drive the 3V3 rail. Change JP1 only with the supply off and USB out.
 - **With a computer on USB the low-voltage cut-off is off.** The firmware then only logs `below cut-off, ignored: USB host connected`. On the bench supply that costs nothing. On the pack, which has no BMS, nothing stops a lit strip from draining it too far: keep such sessions short and watch the `Pack ... mV` lines.
-- **The supply stands in for the pack** until step 7: minus on (A, 1), plus on (A, 3). Switch it off before anything goes on or off a terminal.
+- **The supply stands in for the pack** until step 7: minus on (A, 1), plus straight on (A, 3), without the 300 Ω chain: the BEC and the strip cannot run through it. Switch it off before anything goes on or off a terminal.
 - **Flashing** is the command from "The XIAO" above, `idf.py -p PORT flash monitor`. If it ever fails with `No serial data received`, hold BOOT, press and release RESET, release BOOT, flash again, and press RESET afterwards if the firmware does not start.
 - **Settings** are changed in `idf.py menuconfig` and take effect with the next flash.
 
@@ -281,7 +284,7 @@ In Home Assistant the board is a light with the manufacturer `DIY` and the model
 
 ### 2. The battery reading, with the log
 
-Nothing on J2, J3 and J4 yet. Supply on at 20.0 V, limit 50 mA. That is near the cut-off, where the figure counts most.
+Nothing on J2, J3 and J4 yet. Supply on at 20.0 V, limit 1 A. That is near the cut-off, where the figure counts most.
 
 1. The log gives `Pack ... mV (..%), USB host connected` 5 s after a start and then once a minute, or every 10 s with the light on. Before calibration it can be up to about 0.5 V out.
 2. Compare it with the supply's display, not with the meter. The new ratio is 110000 × display ÷ reported, both in millivolts. With 20.00 V on the display and 19730 mV in the log: 110000 × 20000 ÷ 19730 = 111505.
@@ -292,7 +295,7 @@ The display is the reference because the same device charges and balances the pa
 
 ### 3. The BEC switch, with the log
 
-Supply off. The BEC's input goes on J2 and its output on J3, with C4 across the output, its plus lead on the output's plus. That puts the BEC input plus in (A, 5), the BEC input minus in (A, 7), the BEC output minus in (A, 9) and the BEC output plus in (A, 11). The strip stays off. Supply at 24 V, limit 0.5 A.
+Supply off. The BEC's input goes on J2 and its output on J3, with C4 across the output, its plus lead on the output's plus. That puts the BEC input plus in (A, 5), the BEC input minus in (A, 7), the BEC output minus in (A, 9) and the BEC output plus in (A, 11). The strip stays off. Supply at 24 V, limit 1 A.
 
 | Check | Expect | If not |
 |---|---|---|
@@ -319,14 +322,14 @@ Supply off. The strip goes on J4: the strip plus in (A, 13), the strip minus in 
 
 ### 5. On its own power, and the sleep current
 
-Switch the light off. Then supply off and USB out, and close JP1. Put the meter on its 20 mA range in series with the plus lead: supply plus to the meter, meter to (A, 3). Limit back to 50 mA, supply on at 24 V.
+Switch the light off. Then supply off and USB out, and close JP1. Take the BEC's input plus out of its terminal at (A, 5) and keep its bare end clear of the board. Put the meter on its 20 mA range in series with the plus lead: supply plus to the meter, meter to (A, 3). Limit at 1 A, supply on at 24 V.
 
 - **It starts from the buck** and comes back onto the network by itself, usually within seconds. Leave the light off.
 - **After half a minute the current settles at roughly 0.1 to 0.3 mA.** It twitches every 3 s, when the XIAO wakes to ask for commands. The figure is an estimate, not yet measured on this design.
 - **Clearly more:** supply off, open JP1 and measure again. What is left is the buck, the divider and D1, without the XIAO. If that is the large part, lift one lead of D1 and try the 33 V zener in its place.
-- **Do not switch the light on while the meter is in series.** The strip's current is far above the meter's range. The 50 mA limit is there to save the meter's fuse if it happens anyway.
+- **Do not switch the light on while the meter is in series.** The strip's current is far above the meter's range, and the supply's limit of 1 A is too high to save the meter's fuse. That is why the BEC's input is off its terminal: if the light is switched on anyway, nothing is there to draw that current. With the light off Q1 is open, so the BEC takes no part in this measurement either way.
 
-Then take the meter out, put the plus lead back on (A, 3), set the limit to 1.5 A and switch the light on and off once more from Home Assistant. With the light off a command can take up to 3 s to arrive.
+Then supply off. Take the meter out, put the plus lead back on (A, 3) and the BEC's input plus back in its terminal at (A, 5). Set the limit to 1.5 A, supply on, and switch the light on and off once more from Home Assistant. With the light off a command can take up to 3 s to arrive.
 
 ### 6. The cut-off, on its own
 
